@@ -5,6 +5,7 @@ import type {
   GameType,
   LiveGameState,
   Match,
+  MatchParticipant,
   Player,
   RallyEvent,
   RallyEventType,
@@ -453,6 +454,11 @@ export function undoLastRally(
       positions: state.positions,
       winnerTeam: state.winnerTeam,
       isFirstServeOfGame: state.isFirstServeOfGame,
+      currentGameNumber: state.currentGameNumber,
+      gamesWonA: state.gamesWonA,
+      gamesWonB: state.gamesWonB,
+      completedGames: state.completedGames,
+      awaitingNextGame: state.awaitingNextGame,
       rallyEvent: popped,
     },
     ...state.redoStack,
@@ -475,6 +481,11 @@ export function redoLastRally(state: LiveGameState): LiveGameState {
     positions: next.positions,
     winnerTeam: next.winnerTeam,
     isFirstServeOfGame: next.isFirstServeOfGame,
+    currentGameNumber: next.currentGameNumber ?? state.currentGameNumber,
+    gamesWonA: next.gamesWonA ?? state.gamesWonA,
+    gamesWonB: next.gamesWonB ?? state.gamesWonB,
+    completedGames: next.completedGames ?? state.completedGames,
+    awaitingNextGame: next.awaitingNextGame ?? state.awaitingNextGame,
     rallies: [...state.rallies, next.rallyEvent],
     redoStack: rest,
     version: (state.version ?? state.rallies.length) + 1,
@@ -955,6 +966,91 @@ export function tagRallyOutcome(
     ),
     version: (state.version ?? state.rallies.length) + 1,
   };
+}
+
+/** Computes deterministic court end-switching state for 1-game and Bo3 matches. */
+export function computeEndsSwitched(
+  liveState: Pick<
+    LiveGameState,
+    'targetScore' | 'bestOf' | 'currentGameNumber' | 'teamAScore' | 'teamBScore'
+  >,
+  autoSwitchEnds: boolean,
+  manualFlip = false
+): {
+  endsSwitched: boolean;
+  autoSwitched: boolean;
+  switchThreshold: number;
+  hasBo3Game3HalfwaySwitch: boolean;
+  game3Halfway: boolean;
+} {
+  const switchThreshold = Math.ceil(liveState.targetScore / 2);
+  const isBo3 = (liveState.bestOf ?? 1) === 3;
+  const gameNum = liveState.currentGameNumber ?? 1;
+  const hasBo3Game3HalfwaySwitch = isBo3 && liveState.targetScore !== 5;
+  const maxCurrentScore = Math.max(liveState.teamAScore, liveState.teamBScore);
+  const game3Halfway =
+    hasBo3Game3HalfwaySwitch && gameNum === 3 && maxCurrentScore >= switchThreshold;
+  const autoSwitched = isBo3
+    ? gameNum === 2 || (gameNum === 3 && !game3Halfway)
+    : liveState.targetScore !== 5 && autoSwitchEnds && maxCurrentScore >= switchThreshold;
+  const endsSwitched = manualFlip ? !autoSwitched : autoSwitched;
+  return {
+    endsSwitched,
+    autoSwitched,
+    switchThreshold,
+    hasBo3Game3HalfwaySwitch,
+    game3Halfway,
+  };
+}
+
+/**
+ * Returns the effective target score for a match, reclassifying completed
+ * single-game 5-point matches without misclassifying Bo3 game-count scores.
+ */
+export function getEffectiveTargetScore(
+  match: Pick<Match, 'status' | 'target_score' | 'team_a_score' | 'team_b_score' | 'live_state'>
+): number {
+  const completedGames = match.live_state?.completedGames;
+  if (completedGames && completedGames.length > 0) {
+    return match.live_state?.targetScore ?? match.target_score;
+  }
+  if (match.status === 'completed' && Math.max(match.team_a_score, match.team_b_score) === 5) {
+    return 5;
+  }
+  return match.target_score;
+}
+
+/** Builds `MatchParticipant` rows (without `match_id`) for doubles or singles teams. */
+export function buildMatchParticipants(
+  gameType: GameType,
+  teamAIds: string[],
+  teamBIds: string[]
+): Array<Omit<MatchParticipant, 'match_id'>> {
+  if (gameType === 'singles') {
+    return [
+      { player_id: teamAIds[0], team: 'A', starting_side: 'right' },
+      { player_id: teamBIds[0], team: 'B', starting_side: 'right' },
+    ];
+  }
+  return [
+    { player_id: teamAIds[0], team: 'A', starting_side: 'right' },
+    { player_id: teamAIds[1], team: 'A', starting_side: 'left' },
+    { player_id: teamBIds[0], team: 'B', starting_side: 'right' },
+    { player_id: teamBIds[1], team: 'B', starting_side: 'left' },
+  ];
+}
+
+/** Formats a team display name from player records with fallbacks. */
+export function buildTeamDisplayName(
+  members: Array<Pick<Player, 'name' | 'nickname'> | undefined>,
+  fallbacks: [string] | [string, string]
+): string {
+  const first = (p: Pick<Player, 'name' | 'nickname'> | undefined, fb: string) =>
+    p?.nickname?.trim() || p?.name.split(' ')[0] || fb;
+  if (fallbacks.length === 1) {
+    return first(members[0], fallbacks[0]);
+  }
+  return `${first(members[0], fallbacks[0])} & ${first(members[1], fallbacks[1])}`;
 }
 
 /** Merges `outcome_tag` and player attribution from `live_state.rallies` onto persisted `match.rallies`. */

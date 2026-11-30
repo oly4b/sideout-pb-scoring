@@ -106,6 +106,11 @@ export interface LiveGameState {
     positions: CourtPositions;
     winnerTeam: TeamId | null;
     isFirstServeOfGame: boolean;
+    currentGameNumber?: 1 | 2 | 3;
+    gamesWonA?: number;
+    gamesWonB?: number;
+    completedGames?: Bo3GameResult[];
+    awaitingNextGame?: boolean;
     rallyEvent: RallyEvent;
   }>;
 }

@@ -9,15 +9,16 @@ import type {
   Session,
   TeamId,
 } from '../../../shared/types';
-import type {
-  CreateMatchInput,
-  CreatePlayerInput,
-  CreateSessionInput,
-  DataRepository,
-  MatchFilter,
-  UpdateMatchPatch,
-  UpdatePlayerInput,
-  UpdateSessionPatch,
+import {
+  assertExpectedVersion,
+  type CreateMatchInput,
+  type CreatePlayerInput,
+  type CreateSessionInput,
+  type DataRepository,
+  type MatchFilter,
+  type UpdateMatchPatch,
+  type UpdatePlayerInput,
+  type UpdateSessionPatch,
 } from './repository';
 
 interface LocalStoreData {
@@ -445,7 +446,10 @@ export class LocalJsonAdapter implements DataRepository {
   async updateMatch(id: string, patch: UpdateMatchPatch): Promise<Match | null> {
     const idx = this.data.matches.findIndex((m) => m.id === id);
     if (idx === -1) return null;
-    this.data.matches[idx] = { ...this.data.matches[idx], ...patch };
+    const existing = this.data.matches[idx];
+    assertExpectedVersion(existing, patch.expected_version);
+    const { expected_version: _ignored, ...cleanPatch } = patch;
+    this.data.matches[idx] = { ...existing, ...cleanPatch };
     this.save();
     return this.data.matches[idx];
   }

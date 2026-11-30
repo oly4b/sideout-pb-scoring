@@ -11,16 +11,27 @@ import {
   Trophy,
   Users,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DatabaseStatus, Match, Player, Session } from '../shared/types';
 import { VENUES } from '../shared/venues';
-import { DatabaseView } from './components/DatabaseView';
-import { HistoryView } from './components/HistoryView';
-import { PlayersView } from './components/PlayersView';
-import { ScorekeeperView } from './components/ScorekeeperView';
-import { SessionsView } from './components/SessionsView';
 import { api } from './lib/api';
 import { copy, type Lang } from './lib/i18n';
+
+const DatabaseView = lazy(() =>
+  import('./components/DatabaseView').then((m) => ({ default: m.DatabaseView }))
+);
+const HistoryView = lazy(() =>
+  import('./components/HistoryView').then((m) => ({ default: m.HistoryView }))
+);
+const PlayersView = lazy(() =>
+  import('./components/PlayersView').then((m) => ({ default: m.PlayersView }))
+);
+const ScorekeeperView = lazy(() =>
+  import('./components/ScorekeeperView').then((m) => ({ default: m.ScorekeeperView }))
+);
+const SessionsView = lazy(() =>
+  import('./components/SessionsView').then((m) => ({ default: m.SessionsView }))
+);
 
 type NavTab = 'play' | 'sessions' | 'history' | 'players' | 'database';
 
@@ -390,7 +401,15 @@ export default function App() {
             </div>
           </div>
         ) : (
-          <>
+          <Suspense
+            fallback={
+              <div className="card empty-state">
+                <div style={{ fontWeight: 700 }}>
+                  {lang === 'ja' ? '画面を読み込み中…' : 'Loading view…'}
+                </div>
+              </div>
+            }
+          >
             {tab === 'play' && (
               <ScorekeeperView
                 lang={lang}
@@ -452,7 +471,7 @@ export default function App() {
                 onNotify={notify}
               />
             )}
-          </>
+          </Suspense>
         )}
       </main>
 

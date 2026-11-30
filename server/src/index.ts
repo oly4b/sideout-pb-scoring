@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import cors from 'cors';
 import express from 'express';
-import { createInitialLiveState } from '../../shared/pickleballEngine';
+import {
+  buildMatchParticipants,
+  buildTeamDisplayName,
+  createInitialLiveState,
+} from '../../shared/pickleballEngine';
 import { computeDuprRatings } from '../../shared/ratingEngine';
 import {
   generateNextRound,
@@ -13,6 +17,7 @@ import {
 import { computePlayerDetailStats, computeStandings } from '../../shared/statsEngine';
 import type { Match, Player } from '../../shared/types';
 import { getRepository } from './db';
+import { VersionConflictError } from './db/repository';
 import { fetchSchedulerUpcoming } from './schedulerSync';
 
 const app = express();
@@ -240,17 +245,7 @@ async function createMatchesForProposal(params: {
       teamBPlayers: pm.teamB,
     });
 
-    const participants = isSingles
-      ? [
-          { player_id: pm.teamA[0], team: 'A' as const, starting_side: 'right' as const },
-          { player_id: pm.teamB[0], team: 'B' as const, starting_side: 'right' as const },
-        ]
-      : [
-          { player_id: pm.teamA[0], team: 'A' as const, starting_side: 'right' as const },
-          { player_id: pm.teamA[1], team: 'A' as const, starting_side: 'left' as const },
-          { player_id: pm.teamB[0], team: 'B' as const, starting_side: 'right' as const },
-          { player_id: pm.teamB[1], team: 'B' as const, starting_side: 'left' as const },
-        ];
+    const participants = buildMatchParticipants(gameType, pm.teamA, pm.teamB);
 
     const match = await repo.createMatch({
       session_id: session.id,
@@ -262,11 +257,11 @@ async function createMatchesForProposal(params: {
       win_by_two: session.win_by_two,
       status: 'scheduled',
       team_a_name: isSingles
-        ? firstName(a1, 'Player 1')
-        : `${firstName(a1, 'P1')} & ${firstName(a2, 'P2')}`,
+        ? buildTeamDisplayName([a1], ['Player 1'])
+        : buildTeamDisplayName([a1, a2], ['P1', 'P2']),
       team_b_name: isSingles
-        ? firstName(b1, 'Player 2')
-        : `${firstName(b1, 'P3')} & ${firstName(b2, 'P4')}`,
+        ? buildTeamDisplayName([b1], ['Player 2'])
+        : buildTeamDisplayName([b1, b2], ['P3', 'P4']),
       participants,
       live_state: liveState,
     });
@@ -509,28 +504,7 @@ app.post('/api/matches', async (req, res) => {
 
 app.patch('/api/matches/:id', async (req, res) => {
   try {
-    const body = req.body ?? {};
-    const expectedVersion =
-      typeof body.expected_version === 'number' ? body.expected_version : undefined;
-
-    if (expectedVersion !== undefined) {
-      const existing = await repo.getMatch(req.params.id);
-      if (!existing) {
-        res.status(404).json({ error: 'Match not found' });
-        return;
-      }
-      const currentVersion = existing.live_state?.version ?? existing.rallies.length;
-      if (currentVersion !== expectedVersion) {
-        res.status(409).json({
-          error: 'Match was updated by another device',
-          latest_match: existing,
-        });
-        return;
-      }
-    }
-
-    const { expected_version: _ignored, ...patch } = body;
-    const updated = await repo.updateMatch(req.params.id, patch);
+    const updated = await repo.updateMatch(req.params.id, req.body ?? {});
     if (!updated) {
       res.status(404).json({ error: 'Match not found' });
       return;
@@ -540,6 +514,13 @@ app.patch('/api/matches/:id', async (req, res) => {
     }
     res.json(updated);
   } catch (err) {
+    if (err instanceof VersionConflictError) {
+      res.status(409).json({
+        error: err.message,
+        latest_match: err.latestMatch,
+      });
+      return;
+    }
     res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update match' });
   }
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeEndsSwitched,
   computeMatchAnalytics,
   computeMomentum,
   computePlayerAttributes,
@@ -10,6 +11,7 @@ import {
   formatScoreCallout,
   getActiveServerPlayerId,
   getActiveServerSide,
+  getEffectiveTargetScore,
   isGamePoint,
   isUpsetMatch,
   recordRally,
@@ -910,5 +912,81 @@ describe('pickleballEngine', () => {
     expect(isGamePoint(at15_14)).toBe('A');
     const at16_14 = recordRally(at15_14, 'A', 'm_uncap');
     expect(at16_14.winnerTeam).toBe('A');
+  });
+
+  it('restores Bo3 progression on redoLastRally and computes endsSwitched & effectiveTargetScore', () => {
+    let s = createInitialLiveState({
+      gameType: 'singles',
+      scoringMode: 'side_out',
+      targetScore: 5,
+      winByTwo: false,
+      bestOf: 3,
+      initialServingTeam: 'A',
+      teamAPlayers: ['A1', null],
+      teamBPlayers: ['B1', null],
+    });
+    for (let i = 0; i < 5; i++) s = recordRally(s, 'A', 'm_redo_bo3');
+    expect(s.awaitingNextGame).toBe(true);
+    expect(s.gamesWonA).toBe(1);
+
+    const undone = undoLastRally(s, 'A', ['A1', null], ['B1', null]);
+    expect(undone.awaitingNextGame).toBe(false);
+    expect(undone.gamesWonA).toBe(0);
+
+    const redone = redoLastRally(undone);
+    expect(redone.awaitingNextGame).toBe(true);
+    expect(redone.gamesWonA).toBe(1);
+    expect(redone.completedGames).toHaveLength(1);
+
+    // computeEndsSwitched: Bo3 11pt switches in G2 and halfway at 6 in G3; Bo3 5pt skips G3 halfway
+    expect(
+      computeEndsSwitched(
+        { targetScore: 11, bestOf: 3, currentGameNumber: 2, teamAScore: 0, teamBScore: 0 },
+        false
+      ).endsSwitched
+    ).toBe(true);
+    expect(
+      computeEndsSwitched(
+        { targetScore: 11, bestOf: 3, currentGameNumber: 3, teamAScore: 6, teamBScore: 4 },
+        false
+      ).endsSwitched
+    ).toBe(false);
+    expect(
+      computeEndsSwitched(
+        { targetScore: 5, bestOf: 3, currentGameNumber: 3, teamAScore: 3, teamBScore: 2 },
+        false
+      ).endsSwitched
+    ).toBe(true);
+    expect(
+      computeEndsSwitched(
+        { targetScore: 5, bestOf: 1, currentGameNumber: 1, teamAScore: 4, teamBScore: 2 },
+        true,
+        true
+      ).endsSwitched
+    ).toBe(true);
+
+    // getEffectiveTargetScore: reclassifies 5pt single game, preserves Bo3 targetScore
+    expect(
+      getEffectiveTargetScore({
+        status: 'completed',
+        target_score: 11,
+        team_a_score: 5,
+        team_b_score: 2,
+        live_state: null,
+      })
+    ).toBe(5);
+    expect(
+      getEffectiveTargetScore({
+        status: 'completed',
+        target_score: 11,
+        team_a_score: 2,
+        team_b_score: 1,
+        live_state: {
+          ...s,
+          targetScore: 11,
+          completedGames: [{ gameNumber: 1, teamAScore: 11, teamBScore: 5, winnerTeam: 'A' }],
+        },
+      })
+    ).toBe(11);
   });
 });

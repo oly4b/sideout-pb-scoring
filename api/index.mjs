@@ -466,6 +466,27 @@ function recordRally(state, rallyWinner, matchId) {
     version: (state.version ?? state.rallies.length) + 1
   };
 }
+function buildMatchParticipants(gameType, teamAIds, teamBIds) {
+  if (gameType === "singles") {
+    return [
+      { player_id: teamAIds[0], team: "A", starting_side: "right" },
+      { player_id: teamBIds[0], team: "B", starting_side: "right" }
+    ];
+  }
+  return [
+    { player_id: teamAIds[0], team: "A", starting_side: "right" },
+    { player_id: teamAIds[1], team: "A", starting_side: "left" },
+    { player_id: teamBIds[0], team: "B", starting_side: "right" },
+    { player_id: teamBIds[1], team: "B", starting_side: "left" }
+  ];
+}
+function buildTeamDisplayName(members, fallbacks) {
+  const first = (p, fb) => p?.nickname?.trim() || p?.name.split(" ")[0] || fb;
+  if (fallbacks.length === 1) {
+    return first(members[0], fallbacks[0]);
+  }
+  return `${first(members[0], fallbacks[0])} & ${first(members[1], fallbacks[1])}`;
+}
 
 // shared/rotationEngine.ts
 function isSinglesSessionFormat(format) {
@@ -1139,6 +1160,26 @@ import path2 from "node:path";
 import crypto2 from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+
+// server/src/db/repository.ts
+var VersionConflictError = class extends Error {
+  latestMatch;
+  constructor(latestMatch, message = "Match was updated by another device") {
+    super(message);
+    this.name = "VersionConflictError";
+    this.latestMatch = latestMatch;
+  }
+};
+function getMatchVersion(match) {
+  return match.live_state?.version ?? match.rallies.length;
+}
+function assertExpectedVersion(existing, expectedVersion) {
+  if (typeof expectedVersion === "number" && getMatchVersion(existing) !== expectedVersion) {
+    throw new VersionConflictError(existing);
+  }
+}
+
+// server/src/db/localJsonAdapter.ts
 function simulateSampleMatch(params) {
   let state = createInitialLiveState({
     gameType: "doubles",
@@ -1588,7 +1629,10 @@ var LocalJsonAdapter = class {
   async updateMatch(id, patch) {
     const idx = this.data.matches.findIndex((m) => m.id === id);
     if (idx === -1) return null;
-    this.data.matches[idx] = { ...this.data.matches[idx], ...patch };
+    const existing = this.data.matches[idx];
+    assertExpectedVersion(existing, patch.expected_version);
+    const { expected_version: _ignored, ...cleanPatch } = patch;
+    this.data.matches[idx] = { ...existing, ...cleanPatch };
     this.save();
     return this.data.matches[idx];
   }
@@ -1610,6 +1654,43 @@ var LocalJsonAdapter = class {
 
 // server/src/db/postgresAdapter.ts
 import { Pool } from "pg";
+
+// server/src/db/hydration.ts
+function groupByKey(items, getKey) {
+  const grouped = /* @__PURE__ */ new Map();
+  for (const item of items) {
+    const key = getKey(item);
+    const list = grouped.get(key);
+    if (list) list.push(item);
+    else grouped.set(key, [item]);
+  }
+  return grouped;
+}
+function hydrateSessions(sessionRows, sessionPlayers, matches) {
+  const playersBySession = groupByKey(sessionPlayers, (sp) => sp.session_id);
+  const matchesBySession = groupByKey(
+    matches.filter((m) => Boolean(m.session_id)),
+    (m) => m.session_id
+  );
+  return sessionRows.map((s) => ({
+    ...s,
+    players: playersBySession.get(s.id) ?? [],
+    matches: matchesBySession.get(s.id) ?? []
+  }));
+}
+function hydrateMatches(matchRows, participants, rallies, playerId) {
+  const partsByMatch = groupByKey(participants, (p) => p.match_id);
+  const ralliesByMatch = groupByKey(rallies, (r) => r.match_id);
+  const hydrated = matchRows.map((m) => ({
+    ...m,
+    participants: partsByMatch.get(m.id) ?? [],
+    rallies: ralliesByMatch.get(m.id) ?? []
+  }));
+  if (!playerId) return hydrated;
+  return hydrated.filter((m) => m.participants.some((p) => p.player_id === playerId));
+}
+
+// server/src/db/postgresAdapter.ts
 var PostgresAdapter = class {
   pool;
   hostLabel;
@@ -1719,24 +1800,7 @@ var PostgresAdapter = class {
       this.pool.query("select * from public.session_players order by check_in_order asc"),
       this.listMatches()
     ]);
-    const bySession = /* @__PURE__ */ new Map();
-    for (const sp of spRes.rows) {
-      const list = bySession.get(sp.session_id) ?? [];
-      list.push(sp);
-      bySession.set(sp.session_id, list);
-    }
-    const matchesBySession = /* @__PURE__ */ new Map();
-    for (const m of allMatches) {
-      if (!m.session_id) continue;
-      const list = matchesBySession.get(m.session_id) ?? [];
-      list.push(m);
-      matchesBySession.set(m.session_id, list);
-    }
-    return sRes.rows.map((s) => ({
-      ...s,
-      players: bySession.get(s.id) ?? [],
-      matches: matchesBySession.get(s.id) ?? []
-    }));
+    return hydrateSessions(sRes.rows, spRes.rows, allMatches);
   }
   async getSession(id) {
     const res = await this.pool.query("select * from public.sessions where id = $1", [id]);
@@ -1867,29 +1931,7 @@ var PostgresAdapter = class {
         [ids]
       )
     ]);
-    const partMap = /* @__PURE__ */ new Map();
-    for (const p of pRes.rows) {
-      const list = partMap.get(p.match_id) ?? [];
-      list.push(p);
-      partMap.set(p.match_id, list);
-    }
-    const rallyMap = /* @__PURE__ */ new Map();
-    for (const r of rRes.rows) {
-      const list = rallyMap.get(r.match_id) ?? [];
-      list.push(r);
-      rallyMap.set(r.match_id, list);
-    }
-    let hydrated = mRes.rows.map((m) => ({
-      ...m,
-      participants: partMap.get(m.id) ?? [],
-      rallies: rallyMap.get(m.id) ?? []
-    }));
-    if (filter?.playerId) {
-      hydrated = hydrated.filter(
-        (m) => m.participants.some((p) => p.player_id === filter.playerId)
-      );
-    }
-    return hydrated;
+    return hydrateMatches(mRes.rows, pRes.rows, rRes.rows, filter?.playerId);
   }
   async getMatch(id) {
     const mRes = await this.pool.query("select * from public.matches where id = $1", [id]);
@@ -1950,11 +1992,31 @@ var PostgresAdapter = class {
     }
   }
   async updateMatch(id, patch) {
-    const existing = await this.getMatch(id);
-    if (!existing) return null;
     const client = await this.pool.connect();
     try {
       await client.query("begin");
+      const lockRes = await client.query("select * from public.matches where id = $1 for update", [
+        id
+      ]);
+      if (lockRes.rowCount === 0) {
+        await client.query("rollback");
+        return null;
+      }
+      const [pRes, rRes] = await Promise.all([
+        client.query("select * from public.match_participants where match_id = $1", [id]),
+        client.query("select * from public.rally_events where match_id = $1 order by seq asc", [id])
+      ]);
+      const existing = {
+        ...lockRes.rows[0],
+        participants: pRes.rows,
+        rallies: rRes.rows
+      };
+      try {
+        assertExpectedVersion(existing, patch.expected_version);
+      } catch (err) {
+        await client.query("rollback");
+        throw err;
+      }
       await client.query(
         `update public.matches
          set status = $2,
@@ -2145,24 +2207,10 @@ var SupabaseAdapter = class {
       this.listMatches()
     ]);
     if (spErr) throw new Error(spErr.message);
-    const bySession = /* @__PURE__ */ new Map();
-    for (const row of spRows ?? []) {
-      const list = bySession.get(row.session_id) ?? [];
-      list.push(row);
-      bySession.set(row.session_id, list);
-    }
-    const matchesBySession = /* @__PURE__ */ new Map();
-    for (const m of allMatches) {
-      if (!m.session_id) continue;
-      const list = matchesBySession.get(m.session_id) ?? [];
-      list.push(m);
-      matchesBySession.set(m.session_id, list);
-    }
-    return sessions.map((s) => ({
-      ...s,
-      players: (bySession.get(s.id) ?? []).sort((a, b) => a.check_in_order - b.check_in_order),
-      matches: matchesBySession.get(s.id) ?? []
-    }));
+    const sortedPlayers = [...spRows ?? []].sort(
+      (a, b) => a.check_in_order - b.check_in_order
+    );
+    return hydrateSessions(sessions, sortedPlayers, allMatches);
   }
   async getSession(id) {
     const { data, error } = await this.client.from("sessions").select("*").eq("id", id).maybeSingle();
@@ -2251,29 +2299,7 @@ var SupabaseAdapter = class {
     ]);
     if (partRes.error) throw new Error(partRes.error.message);
     if (rallyRes.error) throw new Error(rallyRes.error.message);
-    const partMap = /* @__PURE__ */ new Map();
-    for (const p of partRes.data ?? []) {
-      const list = partMap.get(p.match_id) ?? [];
-      list.push(p);
-      partMap.set(p.match_id, list);
-    }
-    const rallyMap = /* @__PURE__ */ new Map();
-    for (const r of rallyRes.data ?? []) {
-      const list = rallyMap.get(r.match_id) ?? [];
-      list.push(r);
-      rallyMap.set(r.match_id, list);
-    }
-    let hydrated = matches.map((m) => ({
-      ...m,
-      participants: partMap.get(m.id) ?? [],
-      rallies: rallyMap.get(m.id) ?? []
-    }));
-    if (filter?.playerId) {
-      hydrated = hydrated.filter(
-        (m) => m.participants.some((p) => p.player_id === filter.playerId)
-      );
-    }
-    return hydrated;
+    return hydrateMatches(matches, partRes.data ?? [], rallyRes.data ?? [], filter?.playerId);
   }
   async getMatch(id) {
     const { data, error } = await this.client.from("matches").select("*").eq("id", id).maybeSingle();
@@ -2338,7 +2364,12 @@ var SupabaseAdapter = class {
     }
   }
   async performUpdateMatch(id, patch) {
-    const { rallies, participants, ...matchFields } = patch;
+    const { rallies, participants, expected_version, ...matchFields } = patch;
+    if (typeof expected_version === "number") {
+      const existing = await this.getMatch(id);
+      if (!existing) return null;
+      assertExpectedVersion(existing, expected_version);
+    }
     if (Object.keys(matchFields).length > 0) {
       const { error } = await this.client.from("matches").update(matchFields).eq("id", id);
       if (error) throw new Error(error.message);
@@ -2731,15 +2762,7 @@ async function createMatchesForProposal(params) {
       teamAPlayers: pm.teamA,
       teamBPlayers: pm.teamB
     });
-    const participants = isSingles ? [
-      { player_id: pm.teamA[0], team: "A", starting_side: "right" },
-      { player_id: pm.teamB[0], team: "B", starting_side: "right" }
-    ] : [
-      { player_id: pm.teamA[0], team: "A", starting_side: "right" },
-      { player_id: pm.teamA[1], team: "A", starting_side: "left" },
-      { player_id: pm.teamB[0], team: "B", starting_side: "right" },
-      { player_id: pm.teamB[1], team: "B", starting_side: "left" }
-    ];
+    const participants = buildMatchParticipants(gameType, pm.teamA, pm.teamB);
     const match = await repo.createMatch({
       session_id: session.id,
       round_number: roundNumber,
@@ -2749,8 +2772,8 @@ async function createMatchesForProposal(params) {
       target_score: session.target_score,
       win_by_two: session.win_by_two,
       status: "scheduled",
-      team_a_name: isSingles ? firstName(a1, "Player 1") : `${firstName(a1, "P1")} & ${firstName(a2, "P2")}`,
-      team_b_name: isSingles ? firstName(b1, "Player 2") : `${firstName(b1, "P3")} & ${firstName(b2, "P4")}`,
+      team_a_name: isSingles ? buildTeamDisplayName([a1], ["Player 1"]) : buildTeamDisplayName([a1, a2], ["P1", "P2"]),
+      team_b_name: isSingles ? buildTeamDisplayName([b1], ["Player 2"]) : buildTeamDisplayName([b1, b2], ["P3", "P4"]),
       participants,
       live_state: liveState
     });
@@ -2961,25 +2984,7 @@ app.post("/api/matches", async (req, res) => {
 });
 app.patch("/api/matches/:id", async (req, res) => {
   try {
-    const body = req.body ?? {};
-    const expectedVersion = typeof body.expected_version === "number" ? body.expected_version : void 0;
-    if (expectedVersion !== void 0) {
-      const existing = await repo.getMatch(req.params.id);
-      if (!existing) {
-        res.status(404).json({ error: "Match not found" });
-        return;
-      }
-      const currentVersion = existing.live_state?.version ?? existing.rallies.length;
-      if (currentVersion !== expectedVersion) {
-        res.status(409).json({
-          error: "Match was updated by another device",
-          latest_match: existing
-        });
-        return;
-      }
-    }
-    const { expected_version: _ignored, ...patch } = body;
-    const updated = await repo.updateMatch(req.params.id, patch);
+    const updated = await repo.updateMatch(req.params.id, req.body ?? {});
     if (!updated) {
       res.status(404).json({ error: "Match not found" });
       return;
@@ -2989,6 +2994,13 @@ app.patch("/api/matches/:id", async (req, res) => {
     }
     res.json(updated);
   } catch (err) {
+    if (err instanceof VersionConflictError) {
+      res.status(409).json({
+        error: err.message,
+        latest_match: err.latestMatch
+      });
+      return;
+    }
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update match" });
   }
 });

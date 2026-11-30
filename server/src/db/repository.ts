@@ -86,6 +86,29 @@ export interface MatchFilter {
   playerId?: string;
 }
 
+/** Raised by `DataRepository.updateMatch` when `expected_version` does not match persisted state. */
+export class VersionConflictError extends Error {
+  latestMatch: Match;
+
+  constructor(latestMatch: Match, message = 'Match was updated by another device') {
+    super(message);
+    this.name = 'VersionConflictError';
+    this.latestMatch = latestMatch;
+  }
+}
+
+/** Returns the optimistic concurrency version of a persisted match. */
+export function getMatchVersion(match: Pick<Match, 'live_state' | 'rallies'>): number {
+  return match.live_state?.version ?? match.rallies.length;
+}
+
+/** Throws `VersionConflictError` when a numeric `expectedVersion` mismatches `existing`. */
+export function assertExpectedVersion(existing: Match, expectedVersion: unknown): void {
+  if (typeof expectedVersion === 'number' && getMatchVersion(existing) !== expectedVersion) {
+    throw new VersionConflictError(existing);
+  }
+}
+
 /** Persistence contract implemented by `SupabaseAdapter`, `PostgresAdapter`, and `LocalJsonAdapter`. */
 export interface DataRepository {
   getStatus(): Promise<DatabaseStatus>;

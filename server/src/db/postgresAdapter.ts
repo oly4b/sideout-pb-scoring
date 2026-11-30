@@ -4,19 +4,20 @@ import type {
   Match,
   MatchParticipant,
   Player,
-  RallyEvent,
   Session,
   SessionPlayer,
 } from '../../../shared/types';
-import type {
-  CreateMatchInput,
-  CreatePlayerInput,
-  CreateSessionInput,
-  DataRepository,
-  MatchFilter,
-  UpdateMatchPatch,
-  UpdatePlayerInput,
-  UpdateSessionPatch,
+import { hydrateMatches, hydrateSessions } from './hydration';
+import {
+  assertExpectedVersion,
+  type CreateMatchInput,
+  type CreatePlayerInput,
+  type CreateSessionInput,
+  type DataRepository,
+  type MatchFilter,
+  type UpdateMatchPatch,
+  type UpdatePlayerInput,
+  type UpdateSessionPatch,
 } from './repository';
 
 export class PostgresAdapter implements DataRepository {
@@ -141,24 +142,7 @@ export class PostgresAdapter implements DataRepository {
       this.pool.query('select * from public.session_players order by check_in_order asc'),
       this.listMatches(),
     ]);
-    const bySession = new Map<string, SessionPlayer[]>();
-    for (const sp of spRes.rows) {
-      const list = bySession.get(sp.session_id) ?? [];
-      list.push(sp);
-      bySession.set(sp.session_id, list);
-    }
-    const matchesBySession = new Map<string, Match[]>();
-    for (const m of allMatches) {
-      if (!m.session_id) continue;
-      const list = matchesBySession.get(m.session_id) ?? [];
-      list.push(m);
-      matchesBySession.set(m.session_id, list);
-    }
-    return sRes.rows.map((s) => ({
-      ...s,
-      players: bySession.get(s.id) ?? [],
-      matches: matchesBySession.get(s.id) ?? [],
-    }));
+    return hydrateSessions(sRes.rows, spRes.rows, allMatches);
   }
 
   async getSession(id: string): Promise<Session | null> {
@@ -299,32 +283,7 @@ export class PostgresAdapter implements DataRepository {
       ),
     ]);
 
-    const partMap = new Map<string, MatchParticipant[]>();
-    for (const p of pRes.rows) {
-      const list = partMap.get(p.match_id) ?? [];
-      list.push(p);
-      partMap.set(p.match_id, list);
-    }
-
-    const rallyMap = new Map<string, RallyEvent[]>();
-    for (const r of rRes.rows) {
-      const list = rallyMap.get(r.match_id) ?? [];
-      list.push(r);
-      rallyMap.set(r.match_id, list);
-    }
-
-    let hydrated: Match[] = mRes.rows.map((m) => ({
-      ...m,
-      participants: partMap.get(m.id) ?? [],
-      rallies: rallyMap.get(m.id) ?? [],
-    }));
-
-    if (filter?.playerId) {
-      hydrated = hydrated.filter((m) =>
-        m.participants.some((p) => p.player_id === filter.playerId)
-      );
-    }
-    return hydrated;
+    return hydrateMatches(mRes.rows, pRes.rows, rRes.rows, filter?.playerId);
   }
 
   async getMatch(id: string): Promise<Match | null> {
@@ -388,12 +347,32 @@ export class PostgresAdapter implements DataRepository {
   }
 
   async updateMatch(id: string, patch: UpdateMatchPatch): Promise<Match | null> {
-    const existing = await this.getMatch(id);
-    if (!existing) return null;
-
     const client = await this.pool.connect();
     try {
       await client.query('begin');
+      const lockRes = await client.query('select * from public.matches where id = $1 for update', [
+        id,
+      ]);
+      if (lockRes.rowCount === 0) {
+        await client.query('rollback');
+        return null;
+      }
+      const [pRes, rRes] = await Promise.all([
+        client.query('select * from public.match_participants where match_id = $1', [id]),
+        client.query('select * from public.rally_events where match_id = $1 order by seq asc', [id]),
+      ]);
+      const existing: Match = {
+        ...lockRes.rows[0],
+        participants: pRes.rows,
+        rallies: rRes.rows,
+      };
+      try {
+        assertExpectedVersion(existing, patch.expected_version);
+      } catch (err) {
+        await client.query('rollback');
+        throw err;
+      }
+
       await client.query(
         `update public.matches
          set status = $2,

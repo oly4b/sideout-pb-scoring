@@ -2,21 +2,20 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type {
   DatabaseStatus,
   Match,
-  MatchParticipant,
   Player,
-  RallyEvent,
   Session,
-  SessionPlayer,
 } from '../../../shared/types';
-import type {
-  CreateMatchInput,
-  CreatePlayerInput,
-  CreateSessionInput,
-  DataRepository,
-  MatchFilter,
-  UpdateMatchPatch,
-  UpdatePlayerInput,
-  UpdateSessionPatch,
+import { hydrateMatches, hydrateSessions } from './hydration';
+import {
+  assertExpectedVersion,
+  type CreateMatchInput,
+  type CreatePlayerInput,
+  type CreateSessionInput,
+  type DataRepository,
+  type MatchFilter,
+  type UpdateMatchPatch,
+  type UpdatePlayerInput,
+  type UpdateSessionPatch,
 } from './repository';
 
 export class SupabaseAdapter implements DataRepository {
@@ -160,26 +159,10 @@ export class SupabaseAdapter implements DataRepository {
     ]);
     if (spErr) throw new Error(spErr.message);
 
-    const bySession = new Map<string, SessionPlayer[]>();
-    for (const row of spRows ?? []) {
-      const list = bySession.get(row.session_id) ?? [];
-      list.push(row);
-      bySession.set(row.session_id, list);
-    }
-
-    const matchesBySession = new Map<string, Match[]>();
-    for (const m of allMatches) {
-      if (!m.session_id) continue;
-      const list = matchesBySession.get(m.session_id) ?? [];
-      list.push(m);
-      matchesBySession.set(m.session_id, list);
-    }
-
-    return sessions.map((s) => ({
-      ...s,
-      players: (bySession.get(s.id) ?? []).sort((a, b) => a.check_in_order - b.check_in_order),
-      matches: matchesBySession.get(s.id) ?? [],
-    }));
+    const sortedPlayers = [...(spRows ?? [])].sort(
+      (a, b) => a.check_in_order - b.check_in_order
+    );
+    return hydrateSessions(sessions, sortedPlayers, allMatches);
   }
 
   async getSession(id: string): Promise<Session | null> {
@@ -301,32 +284,7 @@ export class SupabaseAdapter implements DataRepository {
     if (partRes.error) throw new Error(partRes.error.message);
     if (rallyRes.error) throw new Error(rallyRes.error.message);
 
-    const partMap = new Map<string, MatchParticipant[]>();
-    for (const p of partRes.data ?? []) {
-      const list = partMap.get(p.match_id) ?? [];
-      list.push(p);
-      partMap.set(p.match_id, list);
-    }
-
-    const rallyMap = new Map<string, RallyEvent[]>();
-    for (const r of rallyRes.data ?? []) {
-      const list = rallyMap.get(r.match_id) ?? [];
-      list.push(r);
-      rallyMap.set(r.match_id, list);
-    }
-
-    let hydrated: Match[] = matches.map((m) => ({
-      ...m,
-      participants: partMap.get(m.id) ?? [],
-      rallies: rallyMap.get(m.id) ?? [],
-    }));
-
-    if (filter?.playerId) {
-      hydrated = hydrated.filter((m) =>
-        m.participants.some((p) => p.player_id === filter.playerId)
-      );
-    }
-    return hydrated;
+    return hydrateMatches(matches, partRes.data ?? [], rallyRes.data ?? [], filter?.playerId);
   }
 
   async getMatch(id: string): Promise<Match | null> {
@@ -408,7 +366,12 @@ export class SupabaseAdapter implements DataRepository {
   }
 
   private async performUpdateMatch(id: string, patch: UpdateMatchPatch): Promise<Match | null> {
-    const { rallies, participants, ...matchFields } = patch;
+    const { rallies, participants, expected_version, ...matchFields } = patch;
+    if (typeof expected_version === 'number') {
+      const existing = await this.getMatch(id);
+      if (!existing) return null;
+      assertExpectedVersion(existing, expected_version);
+    }
     if (Object.keys(matchFields).length > 0) {
       const { error } = await this.client.from('matches').update(matchFields).eq('id', id);
       if (error) throw new Error(error.message);

@@ -21,8 +21,8 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  buildMatchParticipants,
   computeMomentum,
-  createInitialLiveState,
   formatScoreCallout,
   getActiveServerPlayerId,
   getActiveServerSide,
@@ -41,7 +41,6 @@ import {
 import { computeDuprRatings, formatRating } from '../../shared/ratingEngine';
 import type {
   GameType,
-  LiveGameState,
   Match,
   Player,
   RallyOutcomeTag,
@@ -49,10 +48,10 @@ import type {
   TargetScore,
   TeamId,
 } from '../../shared/types';
-import { api, ConflictError } from '../lib/api';
+import { markScorekeeperForMatch, useLiveMatchSession } from '../hooks/useLiveMatchSession';
+import { api } from '../lib/api';
 import { copy, type Lang } from '../lib/i18n';
-import { supabaseClient } from '../lib/supabase';
-import { ScoreProgressionChart } from './HistoryView';
+import { ScoreProgressionChart } from './history/ScoreProgressionChart';
 import { MatchAnalyticsPanel } from './MatchAnalyticsPanel';
 import { playRallySound, playUndoSound } from '../lib/soundEffects';
 import { SideoutMatchStage } from './match/SideoutMatchStage';
@@ -75,41 +74,6 @@ function formatDuration(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-}
-
-const SCOREKEEPER_MATCHES_KEY = 'momodinks_scorekeeper_matches';
-
-function readScorekeeperMatches(): Set<string> {
-  if (typeof window === 'undefined') return new Set();
-  try {
-    const raw = window.localStorage.getItem(SCOREKEEPER_MATCHES_KEY);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? new Set(parsed.filter((id) => typeof id === 'string')) : new Set();
-  } catch {
-    return new Set();
-  }
-}
-
-function isScorekeeperForMatch(matchId: string): boolean {
-  return readScorekeeperMatches().has(matchId);
-}
-
-function markScorekeeperForMatch(matchId: string, isScorekeeper: boolean): void {
-  if (typeof window === 'undefined') return;
-  try {
-    const set = readScorekeeperMatches();
-    if (isScorekeeper) {
-      set.add(matchId);
-    } else {
-      set.delete(matchId);
-    }
-    // Keep only the most recent 50 match IDs
-    const trimmed = Array.from(set).slice(-50);
-    window.localStorage.setItem(SCOREKEEPER_MATCHES_KEY, JSON.stringify(trimmed));
-  } catch {
-    // ignore storage errors
-  }
 }
 
 /** Live court/scoreboard scoring interface with quick-match setup, serialized persistence, and rally tagging. */
@@ -153,20 +117,28 @@ export function ScorekeeperView({
   const [viewMode, setViewMode] = useState<'court' | 'scoreboard'>('scoreboard');
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [detailedStats, setDetailedStats] = useState(true);
-  const [spectatorMode, setSpectatorMode] = useState(false);
   const [pendingTagSeq, setPendingTagSeq] = useState<number | null>(null);
   const [pendingTagChoice, setPendingTagChoice] = useState<RallyOutcomeTag | null>(null);
-  const [liveState, setLiveState] = useState<LiveGameState | null>(null);
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const [saving, setSaving] = useState(false);
-  const saveTimerRef = useRef<number | null>(null);
-  const baseVersionRef = useRef<number>(0);
-  const inFlightSaveRef = useRef<Promise<void> | null>(null);
-  const pendingSaveRef = useRef<{
-    match: Match;
-    next: LiveGameState;
-    durationSeconds: number;
-  } | null>(null);
+  const {
+    liveState,
+    setLiveState,
+    saving,
+    elapsedSeconds,
+    spectatorMode,
+    setSpectatorMode,
+    endsState,
+    toggleManualFlip,
+    persistMatchState,
+    finishMatchEarly,
+  } = useLiveMatchSession({
+    lang,
+    activeMatch,
+    autoSwitchEnds,
+    defaultAutoSwitchEnds,
+    onSyncDefaultAutoSwitch: setAutoSwitchEnds,
+    onMatchUpdated,
+    onNotify,
+  });
   const setupShellRef = useRef<HTMLDivElement | null>(null);
   const scoringSurfaceRef = useRef<HTMLDivElement | null>(null);
   const fullscreenBoardRef = useRef<HTMLDivElement | null>(null);
@@ -223,59 +195,6 @@ export function ScorekeeperView({
     }
   }, [players, teamA1, teamB1]);
 
-  useEffect(() => {
-    if (!activeMatch) {
-      setLiveState(null);
-      setElapsedSeconds(0);
-      return;
-    }
-
-    const teamAParts = activeMatch.participants.filter((p) => p.team === 'A');
-    const teamBParts = activeMatch.participants.filter((p) => p.team === 'B');
-
-    const hydrated: LiveGameState =
-      activeMatch.live_state ??
-      createInitialLiveState({
-        gameType: activeMatch.game_type,
-        scoringMode: activeMatch.scoring_mode,
-        targetScore: activeMatch.target_score,
-        winByTwo: activeMatch.win_by_two,
-        initialServingTeam: 'A',
-        teamAPlayers: [teamAParts[0]?.player_id ?? null, teamAParts[1]?.player_id ?? null],
-        teamBPlayers: [teamBParts[0]?.player_id ?? null, teamBParts[1]?.player_id ?? null],
-      });
-
-    setLiveState(hydrated);
-    baseVersionRef.current = hydrated.version ?? hydrated.rallies.length;
-    const joinAsSpectator =
-      !isScorekeeperForMatch(activeMatch.id) &&
-      activeMatch.status === 'in_progress' &&
-      hydrated.rallies.length > 0;
-    setSpectatorMode(joinAsSpectator);
-    if (activeMatch.session_id) {
-      setAutoSwitchEnds(defaultAutoSwitchEnds);
-    }
-
-    if (activeMatch.status === 'completed') {
-      setElapsedSeconds(activeMatch.duration_seconds || 0);
-    } else {
-      const startedMs = new Date(activeMatch.started_at).getTime();
-      setElapsedSeconds(
-        Math.max(activeMatch.duration_seconds || 0, Math.floor((Date.now() - startedMs) / 1000))
-      );
-    }
-  }, [activeMatch?.id]);
-
-  useEffect(() => {
-    if (!activeMatch || !liveState || liveState.winnerTeam || activeMatch.status === 'completed') {
-      return;
-    }
-    const id = window.setInterval(() => {
-      setElapsedSeconds((prev) => prev + 1);
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [activeMatch?.id, activeMatch?.status, liveState?.winnerTeam]);
-
   const isLiveReady = Boolean(activeMatch && liveState);
   const isMatchEnded = Boolean(liveState?.winnerTeam);
   useEffect(() => {
@@ -290,164 +209,6 @@ export function ScorekeeperView({
     }, isMatchEnded ? 100 : 60);
     return () => window.clearTimeout(timer);
   }, [activeMatch?.id, isLiveReady, isMatchEnded, viewMode]);
-
-  useEffect(() => {
-    if (!activeMatch || activeMatch.status === 'completed') return;
-    let cancelled = false;
-
-    const syncFromRemote = async () => {
-      if (cancelled || inFlightSaveRef.current || pendingSaveRef.current) return;
-      try {
-        const fresh = await api.getMatch(activeMatch.id);
-        if (cancelled || inFlightSaveRef.current || pendingSaveRef.current) return;
-        const remoteVersion = fresh.live_state?.version ?? fresh.rallies.length;
-        if (
-          remoteVersion > baseVersionRef.current ||
-          (fresh.status === 'completed' && activeMatch.status !== 'completed')
-        ) {
-          baseVersionRef.current = remoteVersion;
-          if (fresh.live_state) {
-            setLiveState(fresh.live_state);
-          }
-          onMatchUpdated(fresh);
-        }
-      } catch {
-        // ignore transient polling errors
-      }
-    };
-
-    const channel = supabaseClient
-      ? supabaseClient
-          .channel(`match-live-${activeMatch.id}`)
-          .on(
-            'postgres_changes',
-            {
-              event: 'UPDATE',
-              schema: 'public',
-              table: 'matches',
-              filter: `id=eq.${activeMatch.id}`,
-            },
-            (payload) => {
-              if (cancelled || inFlightSaveRef.current || pendingSaveRef.current) return;
-              const row = payload.new as Partial<Match> | undefined;
-              const remoteLive = row?.live_state as LiveGameState | null | undefined;
-              if (remoteLive) {
-                const remoteVersion = remoteLive.version ?? remoteLive.rallies?.length ?? 0;
-                if (
-                  remoteVersion > baseVersionRef.current ||
-                  (row?.status === 'completed' && activeMatch.status !== 'completed')
-                ) {
-                  baseVersionRef.current = remoteVersion;
-                  setLiveState(remoteLive);
-                  onMatchUpdated({
-                    ...activeMatch,
-                    status: row?.status ?? activeMatch.status,
-                    team_a_score: row?.team_a_score ?? remoteLive.teamAScore,
-                    team_b_score: row?.team_b_score ?? remoteLive.teamBScore,
-                    winner_team:
-                      row?.winner_team !== undefined ? row.winner_team : remoteLive.winnerTeam,
-                    completed_at:
-                      row?.completed_at !== undefined ? row.completed_at : activeMatch.completed_at,
-                    duration_seconds: row?.duration_seconds ?? activeMatch.duration_seconds,
-                    live_state: remoteLive,
-                    rallies: remoteLive.rallies ?? activeMatch.rallies,
-                  });
-                }
-                return;
-              }
-              void syncFromRemote();
-            }
-          )
-          .subscribe()
-      : null;
-
-    const pollMs = supabaseClient ? 8000 : 3500;
-    const pollId = window.setInterval(() => {
-      void syncFromRemote();
-    }, pollMs);
-
-    return () => {
-      cancelled = true;
-      window.clearInterval(pollId);
-      if (channel && supabaseClient) {
-        void supabaseClient.removeChannel(channel);
-      }
-    };
-  }, [activeMatch?.id, activeMatch?.status, onMatchUpdated]);
-
-  const flushPendingSave = () => {
-    if (inFlightSaveRef.current || !pendingSaveRef.current) {
-      return inFlightSaveRef.current ?? Promise.resolve();
-    }
-
-    const run = async () => {
-      try {
-        setSaving(true);
-        while (pendingSaveRef.current) {
-          const payload = pendingSaveRef.current;
-          pendingSaveRef.current = null;
-          const isDone = payload.next.winnerTeam !== null;
-          const isBo3Done = isDone && (payload.next.bestOf ?? 1) === 3;
-          const updated = await api.updateMatch(payload.match.id, {
-            status: isDone ? 'completed' : 'in_progress',
-            team_a_score: isBo3Done ? (payload.next.gamesWonA ?? 0) : payload.next.teamAScore,
-            team_b_score: isBo3Done ? (payload.next.gamesWonB ?? 0) : payload.next.teamBScore,
-            winner_team: payload.next.winnerTeam,
-            completed_at: isDone ? new Date().toISOString() : null,
-            duration_seconds: payload.durationSeconds,
-            live_state: payload.next,
-            rallies: payload.next.rallies,
-            expected_version: baseVersionRef.current,
-          });
-          baseVersionRef.current = updated.live_state?.version ?? updated.rallies.length;
-          onMatchUpdated(updated);
-        }
-      } catch (err) {
-        if (err instanceof ConflictError && err.latestMatch) {
-          const latest = err.latestMatch;
-          pendingSaveRef.current = null;
-          baseVersionRef.current = latest.live_state?.version ?? latest.rallies.length;
-          if (latest.live_state) {
-            setLiveState(latest.live_state);
-          }
-          onMatchUpdated(latest);
-          onNotify(
-            lang === 'ja'
-              ? '他の端末の最新スコアと同期しました'
-              : 'Synced latest score from another device'
-          );
-        } else {
-          onNotify(err instanceof Error ? err.message : 'Failed to save rally');
-        }
-      } finally {
-        inFlightSaveRef.current = null;
-        setSaving(false);
-        if (pendingSaveRef.current) {
-          void flushPendingSave();
-        }
-      }
-    };
-
-    const promise = run();
-    inFlightSaveRef.current = promise;
-    return promise;
-  };
-
-  const persistMatchState = (match: Match, next: LiveGameState, immediate = false) => {
-    pendingSaveRef.current = { match, next, durationSeconds: elapsedSeconds };
-    if (saveTimerRef.current) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    if (immediate) {
-      void flushPendingSave();
-    } else {
-      saveTimerRef.current = window.setTimeout(() => {
-        saveTimerRef.current = null;
-        void flushPendingSave();
-      }, 80);
-    }
-  };
 
   const handleRally = (winner: TeamId) => {
     if (!activeMatch || !liveState || liveState.winnerTeam || spectatorMode) return;
@@ -564,51 +325,6 @@ export function ScorekeeperView({
     persistMatchState(activeMatch, next);
   };
 
-  const handleFinishEarly = async () => {
-    if (!activeMatch || !liveState || spectatorMode) return;
-    const winner: TeamId | null =
-      liveState.teamAScore > liveState.teamBScore
-        ? 'A'
-        : liveState.teamBScore > liveState.teamAScore
-          ? 'B'
-          : null;
-    try {
-      if (saveTimerRef.current) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-      pendingSaveRef.current = null;
-      if (inFlightSaveRef.current) {
-        await inFlightSaveRef.current.catch(() => undefined);
-      }
-      setSaving(true);
-      const finishedState: LiveGameState = {
-        ...liveState,
-        winnerTeam: winner,
-        version: (liveState.version ?? liveState.rallies.length) + 1,
-      };
-      const updated = await api.updateMatch(activeMatch.id, {
-        status: 'completed',
-        team_a_score: liveState.teamAScore,
-        team_b_score: liveState.teamBScore,
-        winner_team: winner,
-        completed_at: new Date().toISOString(),
-        duration_seconds: elapsedSeconds,
-        live_state: finishedState,
-        rallies: liveState.rallies,
-        expected_version: baseVersionRef.current,
-      });
-      baseVersionRef.current = updated.live_state?.version ?? updated.rallies.length;
-      setLiveState(finishedState);
-      onMatchUpdated(updated);
-      onNotify(lang === 'ja' ? '試合履歴を保存しました' : 'Match saved to game history');
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Unable to finish match');
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const handleRematch = async () => {
     if (!activeMatch) return;
     try {
@@ -658,18 +374,11 @@ export function ScorekeeperView({
 
     try {
       setCreating(true);
-      const participants =
-        gameType === 'doubles'
-          ? [
-              { player_id: teamA1, team: 'A' as const, starting_side: 'right' as const },
-              { player_id: teamA2, team: 'A' as const, starting_side: 'left' as const },
-              { player_id: teamB1, team: 'B' as const, starting_side: 'right' as const },
-              { player_id: teamB2, team: 'B' as const, starting_side: 'left' as const },
-            ]
-          : [
-              { player_id: teamA1, team: 'A' as const, starting_side: 'right' as const },
-              { player_id: teamB1, team: 'B' as const, starting_side: 'right' as const },
-            ];
+      const participants = buildMatchParticipants(
+        gameType,
+        [teamA1, teamA2],
+        [teamB1, teamB2]
+      );
 
       const created = await api.createMatch({
         game_type: gameType,
@@ -1339,6 +1048,8 @@ export function ScorekeeperView({
             left: playerDisplay(liveState.positions.teamB.left, 'B2'),
           }}
           autoSwitchEnds={activeMatch.target_score !== 5 && autoSwitchEnds}
+          endsSwitched={endsState.endsSwitched}
+          onToggleManualFlip={toggleManualFlip}
           onToggleAutoSwitchEnds={() => setAutoSwitchEnds((v) => !v)}
           saving={saving}
           onRally={handleRally}
@@ -1346,7 +1057,7 @@ export function ScorekeeperView({
           onRedo={handleRedo}
           onSwapServer={handleSwapServer}
           onSwapBoxes={handleSwapBoxes}
-          onFinishEarly={handleFinishEarly}
+          onFinishEarly={finishMatchEarly}
           onNextGame={handleNextBo3Game}
           onRematch={handleRematch}
           onBack={() => {
@@ -1450,7 +1161,7 @@ export function ScorekeeperView({
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
-                    onClick={handleFinishEarly}
+                    onClick={finishMatchEarly}
                     disabled={saving}
                   >
                     <CheckCircle2 size={14} /> {lang === 'ja' ? '終了' : 'Finish'}

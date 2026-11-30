@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
+import { computeEndsSwitched } from '../../../shared/pickleballEngine';
 import type { CourtSide, LiveGameState, Match, TeamId } from '../../../shared/types';
 import type { Lang } from '../../lib/i18n';
 import { GoodGameOverlay } from './GoodGameOverlay';
@@ -26,6 +27,8 @@ interface SideoutMatchStageProps {
   teamALabels: { right: string; left: string };
   teamBLabels: { right: string; left: string };
   autoSwitchEnds: boolean;
+  endsSwitched: boolean;
+  onToggleManualFlip: () => void;
   onToggleAutoSwitchEnds: () => void;
   saving: boolean;
   onRally: (winner: TeamId) => void;
@@ -78,6 +81,8 @@ export function SideoutMatchStage({
   teamALabels,
   teamBLabels,
   autoSwitchEnds,
+  endsSwitched,
+  onToggleManualFlip,
   onToggleAutoSwitchEnds,
   saving,
   onRally,
@@ -91,22 +96,15 @@ export function SideoutMatchStage({
   onBack,
 }: SideoutMatchStageProps) {
   const [mascotMood, setMascotMood] = useState<MascotMood>('serving');
-  const [manualFlip, setManualFlip] = useState(false);
   const [transitionCue, setTransitionCue] = useState<CourtTransitionCue>(null);
 
-  const switchThreshold = Math.ceil(liveState.targetScore / 2);
   const isBo3 = (liveState.bestOf ?? 1) === 3;
   const gameNum = liveState.currentGameNumber ?? 1;
-  const hasBo3Game3HalfwaySwitch = isBo3 && liveState.targetScore !== 5;
-  const game3Halfway =
-    hasBo3Game3HalfwaySwitch &&
-    gameNum === 3 &&
-    Math.max(liveState.teamAScore, liveState.teamBScore) >= switchThreshold;
-  const autoSwitched = isBo3
-    ? gameNum === 2 || (gameNum === 3 && !game3Halfway)
-    : autoSwitchEnds &&
-      Math.max(liveState.teamAScore, liveState.teamBScore) >= switchThreshold;
-  const endsSwitched = manualFlip ? !autoSwitched : autoSwitched;
+  const { switchThreshold, hasBo3Game3HalfwaySwitch } = computeEndsSwitched(
+    liveState,
+    autoSwitchEnds,
+    false
+  );
 
   const prevEndsRef = useRef(endsSwitched);
   const prevServingRef = useRef(`${liveState.servingTeam}-${liveState.serverNumber}`);
@@ -406,7 +404,7 @@ export function SideoutMatchStage({
         <button
           type="button"
           className="sideout-util-btn"
-          onClick={() => setManualFlip((f) => !f)}
+          onClick={onToggleManualFlip}
         >
           <Users size={13} /> {isJa ? 'エンド反転' : 'Flip Ends'}
         </button>
