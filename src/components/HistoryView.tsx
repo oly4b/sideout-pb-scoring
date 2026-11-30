@@ -5,19 +5,19 @@ import {
   ChevronRight,
   Clock,
   Play,
-  Search,
   Trash2,
   Trophy,
   Users,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   getMatchRalliesWithTags,
   getOutcomeTagLabel,
   isUpsetMatch,
 } from '../../shared/pickleballEngine';
 import { computeDuprRatings } from '../../shared/ratingEngine';
+import { sortTournamentStandings } from '../../shared/rotationEngine';
 import { computeStandings } from '../../shared/statsEngine';
 import type { Match, Player, Session } from '../../shared/types';
 import { api } from '../lib/api';
@@ -41,6 +41,23 @@ function formatDate(iso: string, lang: Lang): string {
     hour: 'numeric',
     minute: '2-digit',
   });
+}
+
+function getLocalDateKey(iso: string): string {
+  const d = new Date(iso);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function formatDateHeading(iso: string, lang: Lang): string {
+  const d = new Date(iso);
+  const weekday = d.toLocaleDateString(lang === 'ja' ? 'ja-JP' : 'en-US', {
+    weekday: 'short',
+  });
+  const dateKey = getLocalDateKey(iso);
+  return lang === 'ja' ? `${dateKey}（${weekday}）` : `${dateKey} (${weekday})`;
 }
 
 function formatMinutes(sec: number): string {
@@ -75,7 +92,13 @@ export function ScoreProgressionChart({ match, lang }: { match: Match; lang: Lan
   const height = 160;
   const padX = 28;
   const padY = 16;
-  const maxScore = Math.max(match.target_score, match.team_a_score, match.team_b_score, 11);
+  const effectiveTarget =
+    match.status === 'completed' && Math.max(match.team_a_score, match.team_b_score) === 5
+      ? 5
+      : match.target_score;
+  const maxScore = Math.max(effectiveTarget, match.team_a_score, match.team_b_score, 5);
+  const yTicks =
+    maxScore <= 5 ? [0, 1, 2, 3, 4, 5] : [0, Math.round(maxScore / 2), maxScore];
 
   const pointsA = [{ seq: 0, score: 0 }, ...rallies.map((r) => ({ seq: r.seq, score: r.team_a_score }))];
   const pointsB = [{ seq: 0, score: 0 }, ...rallies.map((r) => ({ seq: r.seq, score: r.team_b_score }))];
@@ -99,7 +122,7 @@ export function ScoreProgressionChart({ match, lang }: { match: Match; lang: Lan
         role="img"
         aria-label="Score progression chart"
       >
-        {[0, Math.round(maxScore / 2), maxScore].map((tick) => (
+        {yTicks.map((tick) => (
           <g key={tick}>
             <line
               x1={padX}
@@ -153,9 +176,9 @@ export function HistoryView({
 }: HistoryViewProps) {
   const t = copy[lang].history;
   const sessionMap = useMemo(() => new Map(sessions.map((s) => [s.id, s])), [sessions]);
-  const [search, setSearch] = useState('');
   const [playerFilter, setPlayerFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'completed' | 'in_progress'>('all');
+  const [gameTypeFilter, setGameTypeFilter] = useState<'all' | 'doubles' | 'singles'>('all');
+  const [targetFilter, setTargetFilter] = useState<'all' | 5 | 11>('all');
   const [inspectMatch, setInspectMatch] = useState<Match | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Match | null>(null);
   const [deleteGroupTarget, setDeleteGroupTarget] = useState<{
@@ -166,40 +189,49 @@ export function HistoryView({
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deleting, setDeleting] = useState(false);
   const [collapsedSessions, setCollapsedSessions] = useState<Record<string, boolean>>({});
+  const [collapsedDates, setCollapsedDates] = useState<Record<string, boolean>>({});
   const [leaderboardTarget, setLeaderboardTarget] = useState<{
     sessionId: string;
     title: string;
     matches: Match[];
   } | null>(null);
 
-  const ratingMap = useMemo(() => computeDuprRatings(players, matches).ratings, [players, matches]);
+  const doublesRatingMap = useMemo(
+    () => computeDuprRatings(players, matches, 'doubles').ratings,
+    [players, matches]
+  );
+  const singlesRatingMap = useMemo(
+    () => computeDuprRatings(players, matches, 'singles').ratings,
+    [players, matches]
+  );
   const playerMap = useMemo(() => new Map(players.map((p) => [p.id, p])), [players]);
 
   const filtered = useMemo(() => {
     return matches.filter((m) => {
-      if (statusFilter === 'completed' && m.status !== 'completed') return false;
-      if (statusFilter === 'in_progress' && m.status === 'completed') return false;
+      if (m.status !== 'completed') return false;
+      if (gameTypeFilter !== 'all' && m.game_type !== gameTypeFilter) return false;
+      if (targetFilter !== 'all') {
+        const effectiveTarget =
+          Math.max(m.team_a_score, m.team_b_score) === 5
+            ? 5
+            : m.target_score;
+        if (effectiveTarget !== targetFilter) return false;
+      }
       if (playerFilter !== 'all' && !m.participants.some((p) => p.player_id === playerFilter)) {
         return false;
       }
-      if (search.trim()) {
-        const q = search.toLowerCase();
-        const sessTitle = m.session_id ? sessionMap.get(m.session_id)?.title ?? '' : '';
-        const haystack = `${m.team_a_name} ${m.team_b_name} ${sessTitle}`.toLowerCase();
-        if (!haystack.includes(q)) return false;
-      }
       return true;
     });
-  }, [matches, statusFilter, playerFilter, search, sessionMap]);
+  }, [matches, gameTypeFilter, targetFilter, playerFilter]);
 
-  const historyItems = useMemo(() => {
+  const buildHistoryItems = useCallback((list: Match[]) => {
     const groups = new Map<
       string,
       { sessionId: string; session: Session | null; matches: Match[]; latestAt: string }
     >();
     const standalone: Array<{ kind: 'match'; match: Match; latestAt: string }> = [];
 
-    for (const m of filtered) {
+    for (const m of list) {
       const mTime = m.completed_at ?? m.started_at;
       if (m.session_id) {
         const existing = groups.get(m.session_id);
@@ -232,7 +264,24 @@ export function HistoryView({
     return [...sessionEntries, ...standalone].sort((a, b) =>
       b.latestAt.localeCompare(a.latestAt)
     );
-  }, [filtered, sessionMap]);
+  }, [sessionMap]);
+
+  const doublesMatches = useMemo(
+    () => filtered.filter((m) => m.game_type === 'doubles'),
+    [filtered]
+  );
+  const singlesMatches = useMemo(
+    () => filtered.filter((m) => m.game_type === 'singles'),
+    [filtered]
+  );
+  const doublesHistoryItems = useMemo(
+    () => buildHistoryItems(doublesMatches),
+    [doublesMatches, buildHistoryItems]
+  );
+  const singlesHistoryItems = useMemo(
+    () => buildHistoryItems(singlesMatches),
+    [singlesMatches, buildHistoryItems]
+  );
 
   const completedCount = matches.filter((m) => m.status === 'completed').length;
   const totalRallies = matches.reduce((acc, m) => acc + (m.rallies?.length ?? 0), 0);
@@ -303,26 +352,6 @@ export function HistoryView({
         </div>
 
         <div className="section-subbar" style={{ gap: 10 }}>
-          <div style={{ position: 'relative', flex: '1 1 220px' }}>
-            <Search
-              size={15}
-              style={{
-                position: 'absolute',
-                left: 11,
-                top: '50%',
-                transform: 'translateY(-50%)',
-                color: 'var(--ink-muted)',
-              }}
-            />
-            <input
-              className="input"
-              style={{ paddingLeft: 34 }}
-              placeholder={t.searchPlaceholder}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
-
           <select
             className="select"
             style={{ width: 'auto', minWidth: 165 }}
@@ -338,14 +367,35 @@ export function HistoryView({
           </select>
 
           <div className="segmented">
-            {(['all', 'completed', 'in_progress'] as const).map((s) => (
+            {(['all', 'doubles', 'singles'] as const).map((g) => (
               <button
-                key={s}
+                key={g}
                 type="button"
-                className={`segmented-btn ${statusFilter === s ? 'active' : ''}`}
-                onClick={() => setStatusFilter(s)}
+                className={`segmented-btn ${gameTypeFilter === g ? 'active' : ''}`}
+                onClick={() => setGameTypeFilter(g)}
               >
-                {s === 'all' ? t.all : s === 'completed' ? t.final : t.live}
+                {g === 'all'
+                  ? t.all
+                  : g === 'doubles'
+                    ? lang === 'ja'
+                      ? 'ダブルス'
+                      : 'Doubles'
+                    : lang === 'ja'
+                      ? 'シングルス'
+                      : 'Singles'}
+              </button>
+            ))}
+          </div>
+
+          <div className="segmented">
+            {(['all', 5, 11] as const).map((pts) => (
+              <button
+                key={pts}
+                type="button"
+                className={`segmented-btn ${targetFilter === pts ? 'active' : ''}`}
+                onClick={() => setTargetFilter(pts)}
+              >
+                {pts === 'all' ? t.all : lang === 'ja' ? `${pts}点` : `${pts} pt`}
               </button>
             ))}
           </div>
@@ -381,8 +431,8 @@ export function HistoryView({
           </div>
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          {historyItems.map((item) => {
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          {(() => {
             const renderMatchCard = (m: Match, insideGroup = false) => {
               const session = m.session_id ? sessionMap.get(m.session_id) : null;
               return (
@@ -417,7 +467,10 @@ export function HistoryView({
                             ? t.live
                             : 'Ready'}
                       </span>
-                      {isUpsetMatch(m, ratingMap) && (
+                      {isUpsetMatch(
+                        m,
+                        m.game_type === 'singles' ? singlesRatingMap : doublesRatingMap
+                      ) && (
                         <span className="tag tag-peach">
                           {lang === 'ja' ? '番狂わせ' : 'Upset'}
                         </span>
@@ -428,6 +481,12 @@ export function HistoryView({
                         </span>
                       )}
                       {!session && <span>Quick {m.game_type === 'doubles' ? 'Doubles' : 'Singles'}</span>}
+                      <span className="tag" style={{ fontSize: '0.7rem', padding: '1px 7px' }}>
+                        {m.status === 'completed' && Math.max(m.team_a_score, m.team_b_score) === 5
+                          ? 5
+                          : m.target_score}
+                        pt
+                      </span>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
@@ -485,113 +544,235 @@ export function HistoryView({
               );
             };
 
-            if (item.kind === 'match') {
-              return renderMatchCard(item.match, false);
-            }
+            const renderHistoryList = (items: typeof doublesHistoryItems, keyPrefix: string) =>
+              items.map((item) => {
+                if (item.kind === 'match') {
+                  return renderMatchCard(item.match, false);
+                }
 
-            const isCollapsed = !!collapsedSessions[item.sessionId];
-            const sessionTitle = item.session?.title ?? (lang === 'ja' ? 'セッション' : 'Session');
-            const groupCompleted = item.matches.filter((m) => m.status === 'completed').length;
-            const hasUncompletedGames = item.matches.some((m) => m.status !== 'completed');
-            const isSessionUncompleted = item.session
-              ? item.session.status !== 'completed'
-              : hasUncompletedGames;
-            const canDeleteGroup = !isSessionUncompleted && !hasUncompletedGames;
+                const isCollapsed = !!collapsedSessions[`${keyPrefix}:${item.sessionId}`];
+                const sessionTitle = item.session?.title ?? (lang === 'ja' ? 'セッション' : 'Session');
+                const groupCompleted = item.matches.filter((m) => m.status === 'completed').length;
+                const hasUncompletedGames = item.matches.some((m) => m.status !== 'completed');
+                const isSessionUncompleted = item.session
+                  ? item.session.status !== 'completed'
+                  : hasUncompletedGames;
+                const canDeleteGroup = !isSessionUncompleted && !hasUncompletedGames;
 
-            return (
-              <section key={item.sessionId} className="section-card">
-                <div
-                  className="section-card-header"
-                  style={{ cursor: 'pointer', gap: 10 }}
-                  onClick={() =>
-                    setCollapsedSessions((prev) => ({
-                      ...prev,
-                      [item.sessionId]: !prev[item.sessionId],
-                    }))
-                  }
-                >
-                  <div className="section-card-title" style={{ minWidth: 0 }}>
-                    {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
-                    <Users size={15} />
-                    <div style={{ minWidth: 0 }}>
-                      <h2
-                        style={{
-                          margin: 0,
-                          fontSize: '0.96rem',
-                          fontWeight: 800,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {sessionTitle}
-                      </h2>
-                      <div className="section-card-sub">
-                        {item.matches.length}{' '}
-                        {lang === 'ja' ? '試合' : item.matches.length === 1 ? 'game' : 'games'} ·{' '}
-                        {groupCompleted} {lang === 'ja' ? '完了' : 'completed'} ·{' '}
-                        {formatDate(item.latestAt, lang)}
-                      </div>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-icon btn-sm"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setLeaderboardTarget({
-                          sessionId: item.sessionId,
-                          title: sessionTitle,
-                          matches: item.matches,
-                        });
-                      }}
-                      aria-label={lang === 'ja' ? '順位表を表示' : 'Show leaderboard'}
-                      title={lang === 'ja' ? '順位表を表示' : 'Show leaderboard'}
-                    >
-                      <Trophy size={14} />
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-danger btn-icon btn-sm"
-                      disabled={!canDeleteGroup}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (!canDeleteGroup) return;
-                        setDeleteConfirmText('');
-                        setDeleteGroupTarget({
-                          sessionId: item.sessionId,
-                          title: sessionTitle,
-                          matches: item.matches,
-                        });
-                      }}
-                      aria-label={lang === 'ja' ? 'グループ削除' : 'Delete group'}
-                      title={
-                        canDeleteGroup
-                          ? lang === 'ja'
-                            ? 'このセッションの試合をすべて削除'
-                            : 'Delete all games in this session'
-                          : lang === 'ja'
-                            ? '進行中のセッションや未完了の試合は削除できません'
-                            : 'Cannot delete uncompleted session or games'
+                return (
+                  <section key={`${keyPrefix}:${item.sessionId}`} className="section-card">
+                    <div
+                      className="section-card-header"
+                      style={{ cursor: 'pointer', gap: 10 }}
+                      onClick={() =>
+                        setCollapsedSessions((prev) => ({
+                          ...prev,
+                          [`${keyPrefix}:${item.sessionId}`]: !prev[`${keyPrefix}:${item.sessionId}`],
+                        }))
                       }
                     >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                </div>
+                      <div className="section-card-title" style={{ minWidth: 0 }}>
+                        {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+                        <Users size={15} />
+                        <div style={{ minWidth: 0 }}>
+                          <h2
+                            style={{
+                              margin: 0,
+                              fontSize: '0.96rem',
+                              fontWeight: 800,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {sessionTitle}
+                          </h2>
+                          <div className="section-card-sub">
+                            {item.matches.length}{' '}
+                            {lang === 'ja' ? '試合' : item.matches.length === 1 ? 'game' : 'games'} ·{' '}
+                            {groupCompleted} {lang === 'ja' ? '完了' : 'completed'} ·{' '}
+                            {formatDate(item.latestAt, lang)}
+                          </div>
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-icon btn-sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setLeaderboardTarget({
+                              sessionId: item.sessionId,
+                              title: sessionTitle,
+                              matches: item.matches,
+                            });
+                          }}
+                          aria-label={lang === 'ja' ? '順位表を表示' : 'Show leaderboard'}
+                          title={lang === 'ja' ? '順位表を表示' : 'Show leaderboard'}
+                        >
+                          <Trophy size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-icon btn-sm"
+                          disabled={!canDeleteGroup}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!canDeleteGroup) return;
+                            setDeleteConfirmText('');
+                            setDeleteGroupTarget({
+                              sessionId: item.sessionId,
+                              title: sessionTitle,
+                              matches: item.matches,
+                            });
+                          }}
+                          aria-label={lang === 'ja' ? 'グループ削除' : 'Delete group'}
+                          title={
+                            canDeleteGroup
+                              ? lang === 'ja'
+                                ? 'このセッションの試合をすべて削除'
+                                : 'Delete all games in this session'
+                              : lang === 'ja'
+                                ? '進行中のセッションや未完了の試合は削除できません'
+                                : 'Cannot delete uncompleted session or games'
+                          }
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </div>
 
-                {!isCollapsed && (
-                  <div
-                    className="section-card-body"
-                    style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
-                  >
-                    {item.matches.map((m) => renderMatchCard(m, true))}
-                  </div>
-                )}
-              </section>
-            );
-          })}
+                    {!isCollapsed && (
+                      <div
+                        className="section-card-body"
+                        style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+                      >
+                        {item.matches.map((m) => renderMatchCard(m, true))}
+                      </div>
+                    )}
+                  </section>
+                );
+              });
+
+            const sections: Array<{
+              key: string;
+              title: string;
+              count: number;
+              items: typeof doublesHistoryItems;
+            }> = [];
+
+            if (doublesMatches.length > 0 && gameTypeFilter !== 'singles') {
+              sections.push({
+                key: 'doubles',
+                title: lang === 'ja' ? 'ダブルス (2v2)' : 'Doubles (2v2)',
+                count: doublesMatches.length,
+                items: doublesHistoryItems,
+              });
+            }
+            if (singlesMatches.length > 0 && gameTypeFilter !== 'doubles') {
+              sections.push({
+                key: 'singles',
+                title: lang === 'ja' ? 'シングルス (1v1)' : 'Singles (1v1)',
+                count: singlesMatches.length,
+                items: singlesHistoryItems,
+              });
+            }
+
+            return sections.map((sec) => (
+              <div key={sec.key} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    padding: '0 2px',
+                  }}
+                >
+                  <span className="section-heading" style={{ margin: 0 }}>
+                    {sec.title}
+                  </span>
+                  <span className="tag tabular-nums">{sec.count}</span>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  {(() => {
+                    const dateGroups = new Map<
+                      string,
+                      { dateKey: string; sampleIso: string; items: typeof sec.items; gamesCount: number }
+                    >();
+                    for (const entry of sec.items) {
+                      const dKey = getLocalDateKey(entry.latestAt);
+                      const count = entry.kind === 'session' ? entry.matches.length : 1;
+                      const existing = dateGroups.get(dKey);
+                      if (existing) {
+                        existing.items.push(entry);
+                        existing.gamesCount += count;
+                      } else {
+                        dateGroups.set(dKey, {
+                          dateKey: dKey,
+                          sampleIso: entry.latestAt,
+                          items: [entry],
+                          gamesCount: count,
+                        });
+                      }
+                    }
+
+                    return Array.from(dateGroups.values()).map((dg) => {
+                      const collapseKey = `${sec.key}:${dg.dateKey}`;
+                      const isDateCollapsed = !!collapsedDates[collapseKey];
+                      return (
+                        <section key={dg.dateKey} className="section-card">
+                          <div
+                            className="section-card-header"
+                            style={{ cursor: 'pointer', padding: '10px 16px' }}
+                            onClick={() =>
+                              setCollapsedDates((prev) => ({
+                                ...prev,
+                                [collapseKey]: !prev[collapseKey],
+                              }))
+                            }
+                            role="button"
+                            tabIndex={0}
+                            aria-expanded={!isDateCollapsed}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setCollapsedDates((prev) => ({
+                                  ...prev,
+                                  [collapseKey]: !prev[collapseKey],
+                                }));
+                              }
+                            }}
+                          >
+                            <div className="section-card-title">
+                              {isDateCollapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
+                              <Calendar size={14} style={{ color: 'var(--ink-muted)' }} />
+                              <span style={{ fontWeight: 800, fontSize: '0.88rem' }}>
+                                {formatDateHeading(dg.sampleIso, lang)}
+                              </span>
+                            </div>
+                            <span className="tag tabular-nums">
+                              {dg.gamesCount}{' '}
+                              {lang === 'ja' ? '試合' : dg.gamesCount === 1 ? 'game' : 'games'}
+                            </span>
+                          </div>
+
+                          {!isDateCollapsed && (
+                            <div
+                              className="section-card-body"
+                              style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+                            >
+                              {renderHistoryList(dg.items, collapseKey)}
+                            </div>
+                          )}
+                        </section>
+                      );
+                    });
+                  })()}
+                </div>
+              </div>
+            ));
+          })()}
         </div>
       )}
 
@@ -959,7 +1140,15 @@ export function HistoryView({
           }
         }
         const sessionPlayers = players.filter((p) => playerIdSet.has(p.id));
-        const standings = computeStandings(sessionPlayers, leaderboardTarget.matches);
+        const baseStandings = computeStandings(sessionPlayers, leaderboardTarget.matches);
+        const standings = sessionObj
+          ? sortTournamentStandings(baseStandings, {
+              format: sessionObj.format,
+              sessionPlayers: sessionObj.players,
+              matches: leaderboardTarget.matches,
+              currentRound: sessionObj.current_round,
+            })
+          : baseStandings;
 
         return (
           <div className="modal-backdrop" onClick={() => setLeaderboardTarget(null)}>

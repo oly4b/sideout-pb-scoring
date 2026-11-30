@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { generateNextRound } from './rotationEngine';
-import type { Match, SessionPlayer } from './types';
+import {
+  generateNextRound,
+  getTournamentRoundStageLabels,
+  getTournamentStatus,
+  sortTournamentStandings,
+} from './rotationEngine';
+import { computeStandings } from './statsEngine';
+import type { Match, Player, SessionPlayer } from './types';
 
 function makePlayers(count: number): SessionPlayer[] {
   return Array.from({ length: count }, (_, i) => ({
@@ -248,5 +254,198 @@ describe('rotationEngine', () => {
     expect(new Set([...r1.matches[0].teamA, ...r1.matches[0].teamB])).toEqual(
       new Set(['p2', 'p3'])
     );
+  });
+
+  it('runs Round Robin into Seeded Double Elimination with Grand Final reset', () => {
+    const players = makePlayers(4); // 4 singles players -> 3 RR rounds, then 4-seed DE
+    const allMatches: Match[] = [];
+
+    const toMatch = (
+      id: string,
+      roundNumber: number,
+      courtNumber: number,
+      teamA: string[],
+      teamB: string[],
+      winner: 'A' | 'B'
+    ): Match => ({
+      id,
+      session_id: 's_tourney',
+      round_number: roundNumber,
+      court_number: courtNumber,
+      game_type: 'singles',
+      scoring_mode: 'side_out',
+      target_score: 11,
+      win_by_two: true,
+      status: 'completed',
+      team_a_name: teamA.join('&'),
+      team_b_name: teamB.join('&'),
+      team_a_score: winner === 'A' ? 11 : 7,
+      team_b_score: winner === 'B' ? 11 : 7,
+      winner_team: winner,
+      started_at: new Date().toISOString(),
+      completed_at: new Date().toISOString(),
+      duration_seconds: 300,
+      participants: [
+        ...teamA.map((pid) => ({ match_id: id, player_id: pid, team: 'A' as const, starting_side: 'right' as const })),
+        ...teamB.map((pid) => ({ match_id: id, player_id: pid, team: 'B' as const, starting_side: 'right' as const })),
+      ],
+      rallies: [],
+      live_state: null,
+    });
+
+    // Round Robin: Rounds 1..3 (lower player index always wins -> p1=3-0, p2=2-1, p3=1-2, p4=0-3)
+    for (let r = 1; r <= 3; r++) {
+      const prop = generateNextRound({
+        format: 'singles_tournament',
+        courtsCount: 2,
+        sessionPlayers: players,
+        previousMatches: allMatches,
+        nextRoundNumber: r,
+      });
+      expect(prop.matches).toHaveLength(2);
+      prop.matches.forEach((pm, idx) => {
+        const winner = pm.teamA[0] < pm.teamB[0] ? 'A' : 'B';
+        allMatches.push(toMatch(`rr_${r}_${idx}`, r, pm.court_number, pm.teamA, pm.teamB, winner));
+      });
+    }
+
+    // DE Round 4: Seed 1 (p1) vs Seed 4 (p4), Seed 2 (p2) vs Seed 3 (p3)
+    const de4 = generateNextRound({
+      format: 'singles_tournament',
+      courtsCount: 2,
+      sessionPlayers: players,
+      previousMatches: allMatches,
+      nextRoundNumber: 4,
+    });
+    expect(de4.matches).toHaveLength(2);
+    expect(de4.matches[0].teamA).toEqual(['p1']);
+    expect(de4.matches[0].teamB).toEqual(['p4']);
+    expect(de4.matches[1].teamA).toEqual(['p2']);
+    expect(de4.matches[1].teamB).toEqual(['p3']);
+    // p1 beats p4, p2 beats p3
+    allMatches.push(toMatch('de4_1', 4, 1, ['p1'], ['p4'], 'A'));
+    allMatches.push(toMatch('de4_2', 4, 2, ['p2'], ['p3'], 'A'));
+
+    // DE Round 5: Winners Final (p1 vs p2) + Losers R1 (p3 vs p4)
+    const de5 = generateNextRound({
+      format: 'singles_tournament',
+      courtsCount: 2,
+      sessionPlayers: players,
+      previousMatches: allMatches,
+      nextRoundNumber: 5,
+    });
+    expect(de5.matches).toHaveLength(2);
+    allMatches.push(toMatch('de5_1', 5, 1, de5.matches[0].teamA, de5.matches[0].teamB, 'A')); // p1 wins WF
+    allMatches.push(toMatch('de5_2', 5, 2, de5.matches[1].teamA, de5.matches[1].teamB, 'A')); // p3 eliminates p4
+
+    // DE Round 6: Losers Final (p2 vs p3)
+    const de6 = generateNextRound({
+      format: 'singles_tournament',
+      courtsCount: 2,
+      sessionPlayers: players,
+      previousMatches: allMatches,
+      nextRoundNumber: 6,
+    });
+    expect(de6.matches).toHaveLength(1);
+    allMatches.push(toMatch('de6_1', 6, 1, de6.matches[0].teamA, de6.matches[0].teamB, 'A')); // p2 wins LF
+
+    // DE Round 7: Grand Final (p1 [0L] vs p2 [1L])
+    const de7 = generateNextRound({
+      format: 'singles_tournament',
+      courtsCount: 2,
+      sessionPlayers: players,
+      previousMatches: allMatches,
+      nextRoundNumber: 7,
+    });
+    expect(de7.matches).toHaveLength(1);
+    expect(de7.matches[0].teamA).toEqual(['p1']);
+    expect(de7.matches[0].teamB).toEqual(['p2']);
+
+    // p2 upsets p1 -> triggers Grand Final Reset!
+    allMatches.push(toMatch('de7_1', 7, 1, ['p1'], ['p2'], 'B'));
+    const de8 = generateNextRound({
+      format: 'singles_tournament',
+      courtsCount: 2,
+      sessionPlayers: players,
+      previousMatches: allMatches,
+      nextRoundNumber: 8,
+    });
+    expect(de8.matches).toHaveLength(1);
+
+    // p2 wins Reset -> p2 is Champion!
+    allMatches.push(toMatch('de8_1', 8, 1, de8.matches[0].teamA, de8.matches[0].teamB, 'B'));
+    const status = getTournamentStatus({
+      format: 'singles_tournament',
+      sessionPlayers: players,
+      previousMatches: allMatches,
+      currentRound: 8,
+    });
+    expect(status.phase).toBe('completed');
+    expect(status.champion?.members).toEqual(['p2']);
+
+    const r1Labels = getTournamentRoundStageLabels({
+      format: 'singles_tournament',
+      sessionPlayers: players,
+      matches: allMatches,
+      roundNumber: 1,
+    });
+    expect(r1Labels?.roundLabel.en).toBe('Round Robin');
+
+    const r4Labels = getTournamentRoundStageLabels({
+      format: 'singles_tournament',
+      sessionPlayers: players,
+      matches: allMatches,
+      roundNumber: 4,
+    });
+    expect(r4Labels?.matchLabels.get('de4_1')?.en).toBe('Upper Semis');
+
+    const r5Labels = getTournamentRoundStageLabels({
+      format: 'singles_tournament',
+      sessionPlayers: players,
+      matches: allMatches,
+      roundNumber: 5,
+    });
+    expect(r5Labels?.matchLabels.get('de5_1')?.en).toBe('Upper Final');
+    expect(r5Labels?.matchLabels.get('de5_2')?.en).toBe('Lower Semis');
+
+    const r6Labels = getTournamentRoundStageLabels({
+      format: 'singles_tournament',
+      sessionPlayers: players,
+      matches: allMatches,
+      roundNumber: 6,
+    });
+    expect(r6Labels?.matchLabels.get('de6_1')?.en).toBe('Lower Final');
+
+    const r7Labels = getTournamentRoundStageLabels({
+      format: 'singles_tournament',
+      sessionPlayers: players,
+      matches: allMatches,
+      roundNumber: 7,
+    });
+    expect(r7Labels?.matchLabels.get('de7_1')?.en).toBe('Grand Final');
+
+    const r8Labels = getTournamentRoundStageLabels({
+      format: 'singles_tournament',
+      sessionPlayers: players,
+      matches: allMatches,
+      roundNumber: 8,
+    });
+    expect(r8Labels?.matchLabels.get('de8_1')?.en).toBe('Grand Final Reset');
+
+    const playerObjs: Player[] = players.map((sp, i) => ({
+      id: sp.player_id,
+      name: `Player ${i + 1}`,
+      skill_rating: null,
+      avatar_color: '#000',
+      created_at: new Date().toISOString(),
+    }));
+    const rawStandings = computeStandings(playerObjs, allMatches);
+    const bracketStandings = sortTournamentStandings(rawStandings, {
+      format: 'singles_tournament',
+      sessionPlayers: players,
+      matches: allMatches,
+      currentRound: 8,
+    });
+    expect(bracketStandings.map((s) => s.player_id)).toEqual(['p2', 'p1', 'p3', 'p4']);
   });
 });

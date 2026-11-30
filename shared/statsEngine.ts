@@ -1,9 +1,9 @@
-import { computeDuprRatings } from './ratingEngine';
+import { computeSeparateDuprRatings } from './ratingEngine';
 import type { Match, PairRecord, Player, PlayerDetailStats, PlayerStanding } from './types';
 
-/** Computes overall leaderboard standings (W-L, win %, PF, PA, point diff, streak, and rating) across completed matches. */
+/** Computes overall leaderboard standings (W-L, win %, PF, PA, point diff, streak, and separate doubles/singles ratings). */
 export function computeStandings(players: Player[], matches: Match[]): PlayerStanding[] {
-  const { ratings } = computeDuprRatings(players, matches);
+  const { doubles, singles } = computeSeparateDuprRatings(players, matches);
   const completed = matches
     .filter((m) => m.status === 'completed' && m.winner_team !== null)
     .sort((a, b) => {
@@ -14,13 +14,22 @@ export function computeStandings(players: Player[], matches: Match[]): PlayerSta
 
   const statsMap = new Map<string, PlayerStanding>();
   for (const p of players) {
-    const r = ratings.get(p.id);
+    const d = doubles.ratings.get(p.id);
+    const s = singles.ratings.get(p.id);
     statsMap.set(p.id, {
       player_id: p.id,
       name: p.name,
       avatar_color: p.avatar_color,
-      skill_rating: r ? r.rating : null,
-      rating_delta: r ? r.lastDelta : null,
+      skill_rating: d?.rating ?? s?.rating ?? null,
+      rating_delta: d?.lastDelta ?? s?.lastDelta ?? null,
+      doubles_rating: d?.rating ?? null,
+      doubles_delta: d?.lastDelta ?? null,
+      doubles_wins: d?.wins ?? 0,
+      doubles_losses: d?.losses ?? 0,
+      singles_rating: s?.rating ?? null,
+      singles_delta: s?.lastDelta ?? null,
+      singles_wins: s?.wins ?? 0,
+      singles_losses: s?.losses ?? 0,
       games_played: 0,
       wins: 0,
       losses: 0,

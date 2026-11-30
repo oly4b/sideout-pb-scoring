@@ -18,9 +18,17 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { computeSessionHighlights } from '../../shared/pickleballEngine';
+import {
+  getTournamentRoundStageLabels,
+  getTournamentStatus,
+  isSinglesSessionFormat,
+  isTournamentSessionFormat,
+  sortTournamentStandings,
+} from '../../shared/rotationEngine';
 import { computeStandings } from '../../shared/statsEngine';
 import { VENUES } from '../../shared/venues';
 import type {
+  GameType,
   Match,
   Player,
   SchedulerBookedSession,
@@ -49,8 +57,8 @@ const FORMAT_META: Record<
   { labelEn: string; labelJa: string; descEn: string; descJa: string }
 > = {
   rotating_partners: {
-    labelEn: 'Rotating Partners',
-    labelJa: 'パートナー回転',
+    labelEn: 'Open Play',
+    labelJa: 'オープンプレイ',
     descEn: 'Drop-in rotation with new partners each round & balanced sit-outs (min 4)',
     descJa: '毎ラウンド新しいペアで対戦・試合数と待機を均等化（最低4名）',
   },
@@ -66,11 +74,23 @@ const FORMAT_META: Record<
     descEn: 'Fixed pairs stay together and rotate opponents across rounds (min 4)',
     descJa: '固定ペアのまま対戦相手をローテーション（最低4名）',
   },
+  doubles_tournament: {
+    labelEn: 'Tournament',
+    labelJa: 'トーナメント',
+    descEn: 'Round robin seeding into a double-elimination bracket (min 4)',
+    descJa: '総当り戦の成績でシード決め→ダブルエリミネーション（最低4名）',
+  },
   singles: {
-    labelEn: '1v1 Singles',
-    labelJa: '1v1 シングルス',
+    labelEn: 'Casual Queue',
+    labelJa: 'カジュアルキュー',
     descEn: '1v1 matchups rotating opponents & balanced sit-outs (min 3)',
     descJa: '1対1の対戦相手ローテーション・待機バランス自動調整（最低3名）',
+  },
+  singles_tournament: {
+    labelEn: 'Tournament',
+    labelJa: 'トーナメント',
+    descEn: '1v1 round robin seeding into a double-elimination bracket (min 3)',
+    descJa: '1v1総当り戦の成績でシード決め→ダブルエリミネーション（最低3名）',
   },
   open_play: {
     labelEn: 'Open Play',
@@ -80,12 +100,14 @@ const FORMAT_META: Record<
   },
 };
 
-const SELECTABLE_FORMATS: SessionFormat[] = [
+const DOUBLES_FORMATS: SessionFormat[] = [
   'rotating_partners',
   'king_of_court',
   'set_partners',
-  'singles',
+  'doubles_tournament',
 ];
+
+const SINGLES_FORMATS: SessionFormat[] = ['singles', 'singles_tournament'];
 
 const AVATAR_COLORS = ['#1D4ED8', '#15803D', '#E25747', '#B45309', '#0E7490', '#BE185D', '#3F6212'];
 
@@ -130,11 +152,12 @@ export function SessionsView({
   const [venueChoice, setVenueChoice] = useState<string>('mabi');
   const [manualCourtType, setManualCourtType] = useState<'indoor' | 'outdoor'>('indoor');
   const [location, setLocation] = useState('');
+  const [sessionGameType, setSessionGameType] = useState<GameType>('doubles');
   const [format, setFormat] = useState<SessionFormat>('rotating_partners');
   const [courtsCount, setCourtsCount] = useState(2);
-  const [scoringMode, setScoringMode] = useState<ScoringMode>('side_out');
+  const scoringMode: ScoringMode = 'side_out';
   const [targetScore, setTargetScore] = useState<TargetScore>(11);
-  const [winByTwo, setWinByTwo] = useState(true);
+  const winByTwo = targetScore === 11;
   const [autoSwitchEnds, setAutoSwitchEnds] = useState(false);
   const [checkedInIds, setCheckedInIds] = useState<string[]>([]);
   const [quickPlayerName, setQuickPlayerName] = useState('');
@@ -146,6 +169,7 @@ export function SessionsView({
   const [showAllBooked, setShowAllBooked] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Session | null>(null);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [endSessionTarget, setEndSessionTarget] = useState<Session | null>(null);
   const [subMatch, setSubMatch] = useState<Match | null>(null);
   const [subOutId, setSubOutId] = useState<string>('');
   const [subInId, setSubInId] = useState<string>('');
@@ -210,6 +234,7 @@ export function SessionsView({
       setVenueChoice(isKnownVenue ? booked.venue_id : 'other');
       setLocation(booked.venue_full_name);
       setAutoSwitchEnds(booked.court_type === 'outdoor');
+      setSessionGameType('doubles');
       setFormat('rotating_partners');
       setCourtsCount(Math.max(1, Math.min(3, Math.floor(Math.max(4, resolvedIds.length) / 4))));
       setCheckedInIds(resolvedIds);
@@ -261,6 +286,7 @@ export function SessionsView({
     setVenueChoice(defaultVenue.id);
     setLocation(defaultVenue.fullName);
     setAutoSwitchEnds(defaultVenue.courtType === 'outdoor');
+    setSessionGameType('doubles');
     setFormat('rotating_partners');
     setCourtsCount(Math.max(1, Math.min(3, Math.floor(players.length / 4))));
     setCheckedInIds(players.slice(0, Math.min(8, players.length)).map((p) => p.id));
@@ -301,8 +327,8 @@ export function SessionsView({
     }
   };
 
-  const minPlayers = format === 'singles' ? 3 : 4;
-  const playersPerCourt = format === 'singles' ? 2 : 4;
+  const minPlayers = isSinglesSessionFormat(format) ? 3 : 4;
+  const playersPerCourt = isSinglesSessionFormat(format) ? 2 : 4;
   const maxCourts = Math.max(1, Math.floor(checkedInIds.length / playersPerCourt));
   const effectiveCourtsCount = Math.min(courtsCount, maxCourts);
 
@@ -348,7 +374,11 @@ export function SessionsView({
       const res = await api.generateNextRound(activeSession.id);
       await onRefreshAll();
       setViewingRound(res.session.current_round);
-      onNotify(`Round ${res.session.current_round} generated`);
+      if (res.new_matches.length === 0 && isTournamentSessionFormat(activeSession.format)) {
+        onNotify(lang === 'ja' ? 'トーナメント優勝が決定しました！' : 'Tournament complete!');
+      } else {
+        onNotify(`Round ${res.session.current_round} generated`);
+      }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not generate next round');
     } finally {
@@ -386,12 +416,14 @@ export function SessionsView({
   };
 
   const handleEndSession = async () => {
-    if (!activeSession) return;
+    const target = endSessionTarget ?? activeSession;
+    if (!target) return;
     try {
       setBusy(true);
-      await api.endSession(activeSession.id);
+      await api.endSession(target.id);
+      setEndSessionTarget(null);
       await onRefreshAll();
-      onNotify('Session marked complete');
+      onNotify(lang === 'ja' ? 'セッションを完了にしました' : 'Session marked complete');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not end session');
     } finally {
@@ -458,6 +490,33 @@ export function SessionsView({
     [sessionMatches, viewingRound]
   );
 
+  const tournamentStatus = useMemo(() => {
+    if (!activeSession || !isTournamentSessionFormat(activeSession.format)) return null;
+    return getTournamentStatus({
+      format: activeSession.format,
+      sessionPlayers: activeSession.players,
+      previousMatches: sessionMatches,
+      currentRound: activeSession.current_round,
+    });
+  }, [activeSession, sessionMatches]);
+
+  const viewingRoundStage = useMemo(() => {
+    if (!activeSession || !isTournamentSessionFormat(activeSession.format)) return null;
+    return getTournamentRoundStageLabels({
+      format: activeSession.format,
+      sessionPlayers: activeSession.players,
+      matches: sessionMatches,
+      roundNumber: viewingRound,
+    });
+  }, [activeSession, sessionMatches, viewingRound]);
+
+  const tournamentRoundIncomplete = useMemo(() => {
+    if (!activeSession || !isTournamentSessionFormat(activeSession.format)) return false;
+    return sessionMatches
+      .filter((m) => m.round_number === activeSession.current_round)
+      .some((m) => m.status !== 'completed');
+  }, [activeSession, sessionMatches]);
+
   const sittingOutIds = useMemo(() => {
     if (!activeSession) return [];
     const playingIds = new Set(
@@ -472,7 +531,13 @@ export function SessionsView({
     if (!activeSession) return [];
     const ids = new Set(activeSession.players.map((sp) => sp.player_id));
     const sessionPlayers = players.filter((p) => ids.has(p.id));
-    return computeStandings(sessionPlayers, sessionMatches);
+    const base = computeStandings(sessionPlayers, sessionMatches);
+    return sortTournamentStandings(base, {
+      format: activeSession.format,
+      sessionPlayers: activeSession.players,
+      matches: sessionMatches,
+      currentRound: activeSession.current_round,
+    });
   }, [activeSession, players, sessionMatches]);
 
   return (
@@ -750,14 +815,27 @@ export function SessionsView({
                       id="btn-next-round"
                       className="btn btn-lime btn-sm"
                       onClick={handleGenerateNextRound}
-                      disabled={busy}
+                      disabled={busy || tournamentRoundIncomplete || tournamentStatus?.phase === 'completed'}
+                      title={
+                        tournamentRoundIncomplete
+                          ? lang === 'ja'
+                            ? '現在のラウンドの全試合を完了してください'
+                            : 'Complete all current round matches first'
+                          : undefined
+                      }
                     >
-                      <Sparkles size={14} /> {t.nextRound} {activeSession.current_round + 1}
+                      <Sparkles size={14} />{' '}
+                      {tournamentStatus?.phase === 'completed'
+                        ? lang === 'ja'
+                          ? '大会終了'
+                          : 'Complete'
+                        : `${t.nextRound} ${activeSession.current_round + 1}`}
                     </button>
                     <button
                       type="button"
+                      id="btn-end-session"
                       className="btn btn-secondary btn-sm"
-                      onClick={handleEndSession}
+                      onClick={() => setEndSessionTarget(activeSession)}
                       disabled={busy}
                     >
                       <CheckCircle2 size={14} /> {t.endSession}
@@ -784,16 +862,33 @@ export function SessionsView({
             {/* Round Switcher Pills */}
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
               <div className="segmented">
-                {roundNumbers.map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    className={`segmented-btn ${viewingRound === r ? 'active' : ''}`}
-                    onClick={() => setViewingRound(r)}
-                  >
-                    {lang === 'ja' ? `第${r}ラウンド` : `Round ${r}`}
-                  </button>
-                ))}
+                {roundNumbers.map((r) => {
+                  const stageInfo =
+                    activeSession && isTournamentSessionFormat(activeSession.format)
+                      ? getTournamentRoundStageLabels({
+                          format: activeSession.format,
+                          sessionPlayers: activeSession.players,
+                          matches: sessionMatches,
+                          roundNumber: r,
+                        })
+                      : null;
+                  return (
+                    <button
+                      key={r}
+                      type="button"
+                      className={`segmented-btn ${viewingRound === r ? 'active' : ''}`}
+                      onClick={() => setViewingRound(r)}
+                    >
+                      {stageInfo
+                        ? lang === 'ja'
+                          ? `R${r} · ${stageInfo.roundLabel.ja}`
+                          : `R${r} · ${stageInfo.roundLabel.shortEn}`
+                        : lang === 'ja'
+                          ? `第${r}ラウンド`
+                          : `Round ${r}`}
+                    </button>
+                  );
+                })}
               </div>
               {sittingOutIds.length > 0 && (
                 <div style={{ fontSize: '0.82rem', color: 'var(--ink-secondary)' }}>
@@ -804,6 +899,76 @@ export function SessionsView({
                 </div>
               )}
             </div>
+
+            {tournamentStatus && (
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  paddingTop: 10,
+                  borderTop: '1px solid var(--border-subtle)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span className="tag tag-live">
+                    <Trophy size={12} />
+                    {tournamentStatus.phase === 'round_robin'
+                      ? lang === 'ja'
+                        ? `総当り戦 (${Math.min(activeSession.current_round, tournamentStatus.rrRoundsCount)}/${tournamentStatus.rrRoundsCount})`
+                        : `Round Robin (${Math.min(activeSession.current_round, tournamentStatus.rrRoundsCount)}/${tournamentStatus.rrRoundsCount})`
+                      : tournamentStatus.phase === 'grand_final'
+                        ? lang === 'ja'
+                          ? 'グランドファイナル'
+                          : 'Grand Final'
+                        : tournamentStatus.phase === 'grand_final_reset'
+                          ? lang === 'ja'
+                            ? 'グランドファイナル再戦'
+                            : 'Grand Final Reset'
+                          : tournamentStatus.phase === 'completed'
+                            ? lang === 'ja'
+                              ? 'トーナメント終了'
+                              : 'Tournament Complete'
+                            : lang === 'ja'
+                              ? 'ダブルエリミネーション'
+                              : 'Double Elimination'}
+                  </span>
+                  {tournamentStatus.champion && (
+                    <span className="tag" style={{ background: 'rgba(132, 204, 22, 0.18)', fontWeight: 800 }}>
+                      🏆{' '}
+                      {tournamentStatus.champion.members
+                        .map((id) => playerMap.get(id)?.name.split(' ')[0] ?? 'Player')
+                        .join(' & ')}
+                    </span>
+                  )}
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {tournamentStatus.teams.map((team) => {
+                    const label = team.members
+                      .map((id) => playerMap.get(id)?.name.split(' ')[0] ?? 'Player')
+                      .join(' & ');
+                    const bracketTag =
+                      tournamentStatus.phase === 'round_robin'
+                        ? `${team.rrWins}-${team.rrLosses}`
+                        : team.eliminated
+                          ? 'OUT'
+                          : `${team.bracket} (${team.deLosses}L)`;
+                    return (
+                      <span
+                        key={team.key}
+                        className="tag"
+                        style={{
+                          opacity: team.eliminated ? 0.45 : 1,
+                          fontSize: '0.76rem',
+                        }}
+                      >
+                        #{team.seed} {label} · {bracketTag}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Courts Grid */}
@@ -814,10 +979,20 @@ export function SessionsView({
                 className={`card court-card ${m.status === 'in_progress' ? 'card-confirmed' : ''}`}
               >
                 <div className="court-card-header">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <span style={{ fontWeight: 800, fontSize: '0.92rem' }}>
                       Court {m.court_number ?? 1}
                     </span>
+                    {(() => {
+                      const stage = viewingRoundStage?.matchLabels.get(m.id);
+                      if (!stage) return null;
+                      const isGrand = stage.shortEn === 'GF' || stage.shortEn === 'GF Reset';
+                      return (
+                        <span className={`tag ${isGrand ? 'tag-lime' : ''}`}>
+                          {lang === 'ja' ? stage.ja : stage.en}
+                        </span>
+                      );
+                    })()}
                     {activeSession.format === 'king_of_court' && m.court_number === 1 && (
                       <span className="tag tag-lime">
                         <Crown size={11} /> King Court
@@ -1200,9 +1375,43 @@ export function SessionsView({
             </div>
 
             <div className="field-group">
+              <span className="field-label">{lang === 'ja' ? '試合タイプ' : 'Game Type'}</span>
+              <div
+                role="radiogroup"
+                aria-label={lang === 'ja' ? '試合タイプ' : 'Game Type'}
+                className={`view-mode-slider ${sessionGameType === 'singles' ? 'is-board' : ''}`}
+                style={{ alignSelf: 'flex-start' }}
+              >
+                <span className="view-mode-thumb" aria-hidden="true" />
+                {(['doubles', 'singles'] as GameType[]).map((gt) => (
+                  <button
+                    key={gt}
+                    type="button"
+                    role="radio"
+                    aria-checked={sessionGameType === gt}
+                    className={`view-mode-option ${sessionGameType === gt ? 'is-active' : ''}`}
+                    style={{ border: 0, background: 'transparent', cursor: 'pointer' }}
+                    onClick={() => {
+                      setSessionGameType(gt);
+                      setFormat(gt === 'doubles' ? 'rotating_partners' : 'singles');
+                    }}
+                  >
+                    {gt === 'doubles'
+                      ? lang === 'ja'
+                        ? 'ダブルス'
+                        : 'Doubles'
+                      : lang === 'ja'
+                        ? 'シングルス'
+                        : 'Singles'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="field-group">
               <span className="field-label">{lang === 'ja' ? '形式' : 'Format'}</span>
               <div className="grid-2">
-                {SELECTABLE_FORMATS.map((key) => (
+                {(sessionGameType === 'doubles' ? DOUBLES_FORMATS : SINGLES_FORMATS).map((key) => (
                   <button
                     key={key}
                     type="button"
@@ -1257,24 +1466,6 @@ export function SessionsView({
                 </select>
               </div>
               <div className="field-group">
-                <label className="field-label" htmlFor="sess-scoring">
-                  {lang === 'ja' ? '採点方式' : 'Scoring'}
-                </label>
-                <select
-                  id="sess-scoring"
-                  className="select"
-                  value={scoringMode}
-                  onChange={(e) => setScoringMode(e.target.value as ScoringMode)}
-                >
-                  <option value="side_out">
-                    {lang === 'ja' ? 'サイドアウト' : 'Side-Out (0-0-2)'}
-                  </option>
-                  <option value="rally">
-                    {lang === 'ja' ? 'ラリーポイント' : 'Rally Scoring'}
-                  </option>
-                </select>
-              </div>
-              <div className="field-group">
                 <label className="field-label" htmlFor="sess-target">
                   {lang === 'ja' ? '勝利点' : 'Play To'}
                 </label>
@@ -1282,11 +1473,14 @@ export function SessionsView({
                   id="sess-target"
                   className="select"
                   value={targetScore}
-                  onChange={(e) => setTargetScore(Number(e.target.value) as TargetScore)}
+                  onChange={(e) => {
+                    const next = Number(e.target.value) as TargetScore;
+                    setTargetScore(next);
+                    if (next === 5) setAutoSwitchEnds(false);
+                  }}
                 >
+                  <option value={5}>{lang === 'ja' ? '5点' : '5 pts'}</option>
                   <option value={11}>{lang === 'ja' ? '11点' : '11 pts'}</option>
-                  <option value={15}>{lang === 'ja' ? '15点' : '15 pts'}</option>
-                  <option value={21}>{lang === 'ja' ? '21点' : '21 pts'}</option>
                 </select>
               </div>
             </div>
@@ -1294,46 +1488,41 @@ export function SessionsView({
             <div className="field-group">
               <span className="field-label">{lang === 'ja' ? 'オプション' : 'Options'}</span>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={winByTwo}
-                  className={`btn btn-sm ${winByTwo ? 'btn-lime' : 'btn-secondary'}`}
-                  style={{ borderRadius: 999, minHeight: 34 }}
-                  onClick={() => setWinByTwo((v) => !v)}
-                >
-                  <span
+                <span className="tag" style={{ minHeight: 34, padding: '0 12px', fontSize: '0.78rem' }}>
+                  {targetScore === 5
+                    ? lang === 'ja'
+                      ? '5点先取'
+                      : 'First to 5'
+                    : lang === 'ja'
+                      ? '2点差勝利'
+                      : 'Win by 2'}
+                </span>
+                {targetScore !== 5 && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoSwitchEnds}
+                    className={`btn btn-sm ${autoSwitchEnds ? 'btn-lime' : 'btn-secondary'}`}
                     style={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: '999px',
-                      background: winByTwo ? '#0f172a' : 'var(--ink-muted)',
-                      opacity: winByTwo ? 0.85 : 0.45,
+                      borderRadius: 999,
+                      minHeight: 34,
                     }}
-                  />
-                  {lang === 'ja' ? '2点差勝利' : 'Win by 2'}
-                </button>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={autoSwitchEnds}
-                  className={`btn btn-sm ${autoSwitchEnds ? 'btn-lime' : 'btn-secondary'}`}
-                  style={{ borderRadius: 999, minHeight: 34 }}
-                  onClick={() => setAutoSwitchEnds((v) => !v)}
-                >
-                  <span
-                    style={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: '999px',
-                      background: autoSwitchEnds ? '#0f172a' : 'var(--ink-muted)',
-                      opacity: autoSwitchEnds ? 0.85 : 0.45,
-                    }}
-                  />
-                  {lang === 'ja'
-                    ? `エンド交代 (${Math.ceil(targetScore / 2)})`
-                    : `Switch ends (${Math.ceil(targetScore / 2)})`}
-                </button>
+                    onClick={() => setAutoSwitchEnds((v) => !v)}
+                  >
+                    <span
+                      style={{
+                        width: 8,
+                        height: 8,
+                        borderRadius: '999px',
+                        background: autoSwitchEnds ? '#0f172a' : 'var(--ink-muted)',
+                        opacity: autoSwitchEnds ? 0.85 : 0.45,
+                      }}
+                    />
+                    {lang === 'ja'
+                      ? `エンド交代 (${Math.ceil(targetScore / 2)})`
+                      : `Switch ends (${Math.ceil(targetScore / 2)})`}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1433,6 +1622,103 @@ export function SessionsView({
           </div>
         </div>
       )}
+      {/* End Session Protection Modal */}
+      {endSessionTarget && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!busy) setEndSessionTarget(null);
+          }}
+        >
+          <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 440 }}>
+            <div className="modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <CheckCircle2 size={18} />
+                <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800 }}>
+                  {lang === 'ja' ? 'セッション終了の確認' : 'Confirm End Session'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon"
+                onClick={() => setEndSessionTarget(null)}
+                disabled={busy}
+                aria-label="Close"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <p style={{ margin: 0, fontSize: '0.88rem', lineHeight: 1.5 }}>
+                {lang === 'ja' ? (
+                  <>
+                    <strong>{endSessionTarget.title}</strong>{' '}
+                    を終了して完了済みにします。終了後は新しいラウンドを生成できなくなります。
+                  </>
+                ) : (
+                  <>
+                    Mark <strong>{endSessionTarget.title}</strong> as completed? Once ended, you
+                    will no longer be able to generate new rounds in this session.
+                  </>
+                )}
+              </p>
+              {(() => {
+                const pendingCount = sessionMatches.filter((m) => m.status !== 'completed').length;
+                const doneCount = sessionMatches.filter((m) => m.status === 'completed').length;
+                return (
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 'var(--radius-sm)',
+                      background:
+                        pendingCount > 0 ? 'rgba(245, 158, 11, 0.14)' : 'var(--bg-subtle)',
+                      border:
+                        pendingCount > 0
+                          ? '1px solid rgba(245, 158, 11, 0.35)'
+                          : '1px solid var(--border-subtle)',
+                      fontSize: '0.8rem',
+                      color: pendingCount > 0 ? '#f59e0b' : 'var(--ink-secondary)',
+                      fontWeight: 700,
+                    }}
+                  >
+                    {lang === 'ja'
+                      ? `完了済み: ${doneCount}件 · 未完了: ${pendingCount}件`
+                      : `${doneCount} completed · ${pendingCount} incomplete match(es)`}
+                  </div>
+                );
+              })()}
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'flex-end',
+                  gap: 10,
+                  paddingTop: 8,
+                  borderTop: '1px solid var(--border-subtle)',
+                }}
+              >
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setEndSessionTarget(null)}
+                  disabled={busy}
+                >
+                  {lang === 'ja' ? 'キャンセル' : 'Cancel'}
+                </button>
+                <button
+                  type="button"
+                  id="btn-confirm-end-session"
+                  className="btn btn-lime"
+                  onClick={handleEndSession}
+                  disabled={busy}
+                >
+                  <CheckCircle2 size={15} /> {t.endSession}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Delete Session Protection Modal */}
       {deleteTarget && (
         <div

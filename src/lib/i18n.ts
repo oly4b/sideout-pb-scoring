@@ -74,7 +74,7 @@ export const copy = {
     },
     sessions: {
       title: 'セッション & ローテーション管理',
-      subtitle: 'パートナー回転・キングオブコート・固定ペア・1v1シングルスの自動組合せと順位表。',
+      subtitle: 'オープンプレイ・キングオブコート・固定ペア・カジュアルキュー・トーナメント（総当り→ダブルエリミネーション）と順位表。',
       newSession: '新規セッション',
       nextRound: 'ラウンド生成',
       endSession: 'セッション終了',
@@ -189,7 +189,7 @@ export const copy = {
     },
     sessions: {
       title: 'Sessions & Rotations',
-      subtitle: 'Run Rotating Partners, King of the Court, Set Partners, or 1v1 Singles with live standings.',
+      subtitle: 'Run Doubles (Open Play, King of the Court, Set Partners, Tournament) or Singles (Casual Queue, Tournament) with live standings.',
       newSession: 'New Session',
       nextRound: 'Generate Round',
       endSession: 'End Session',

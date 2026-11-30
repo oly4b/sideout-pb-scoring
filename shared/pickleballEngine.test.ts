@@ -14,6 +14,7 @@ import {
   isUpsetMatch,
   recordRally,
   redoLastRally,
+  startNextBo3Game,
   swapTeamBoxesManually,
   tagRallyOutcome,
   undoLastRally,
@@ -322,10 +323,74 @@ describe('pickleballEngine', () => {
     expect(analytics.teamA.gamePointsSaved).toBe(2);
     expect(analytics.teamB.gamePointsFaced).toBe(2);
     expect(analytics.teamB.gamePointsSaved).toBe(1);
-    expect(analytics.clutchRallies).toBe(10); // from 8-8 onwards: 8-8, 9-8, 9-9, 10-9, 10-10, 11-10, 11-11, 12-11, 12-12, 13-12
+    expect(analytics.clutchRallies).toBe(11); // 8-7 + from 8-8 onwards (8-8, 9-8, 9-9, 10-9, 10-10, 11-10, 11-11, 12-11, 12-12, 13-12)
     expect(analytics.clutchWinsA).toBe(6);
-    expect(analytics.clutchWinsB).toBe(4);
+    expect(analytics.clutchWinsB).toBe(5);
     expect(analytics.biggestComeback).toEqual({ team: 'A', deficit: 1 });
+  });
+
+  it('excludes blowouts from clutch except game-point, tracks clutchDelta & GP saves/conversions, and applies delta badge rule', () => {
+    let s = createInitialLiveState({
+      gameType: 'singles',
+      scoringMode: 'rally',
+      targetScore: 11,
+      winByTwo: true,
+      initialServingTeam: 'A',
+      teamAPlayers: ['A1', null],
+      teamBPlayers: ['B1', null],
+    });
+    // Blowout: A scores 11 straight (8-0, 9-0 are NOT close; only 10-0 is game point!)
+    for (let i = 0; i < 11; i++) {
+      s = recordRally(s, 'A', 'm_blowout');
+    }
+    const blowoutMatch: Match = {
+      id: 'm_blowout',
+      session_id: null,
+      round_number: null,
+      court_number: null,
+      game_type: 'singles',
+      scoring_mode: 'rally',
+      target_score: 11,
+      win_by_two: true,
+      status: 'completed',
+      team_a_name: 'A1',
+      team_b_name: 'B1',
+      team_a_score: 11,
+      team_b_score: 0,
+      winner_team: 'A',
+      started_at: new Date().toISOString(),
+      completed_at: new Date().toISOString(),
+      duration_seconds: 120,
+      participants: [
+        { match_id: 'm_blowout', player_id: 'A1', team: 'A', starting_side: 'right' },
+        { match_id: 'm_blowout', player_id: 'B1', team: 'B', starting_side: 'right' },
+      ],
+      rallies: s.rallies,
+      live_state: s,
+    };
+
+    const profiles = computePlayerSkillProfiles([{ id: 'A1' }, { id: 'B1' }], [blowoutMatch]);
+    const aProf = profiles.get('A1')!;
+    const bProf = profiles.get('B1')!;
+    // Only 10-0 game point counts as clutch in an 11-0 blowout
+    expect(aProf.clutchRallies).toBe(1);
+    expect(aProf.gamePointsOwned).toBe(1);
+    expect(aProf.gamePointsConverted).toBe(1);
+    expect(bProf.gamePointsFaced).toBe(1);
+    expect(bProf.gamePointsSaved).toBe(0);
+
+    // Badge rule: 56% clutch with +6% delta unlocks Clutch; 60% clutch with -10% delta does not
+    const elevated = computePlayerAttributes(
+      { ...aProf, ralliesPlayed: 110, clutchRallies: 20, clutchWins: 11, clutchWinPct: 56, clutchDelta: 6 },
+      5
+    );
+    expect(elevated.badges.map((b) => b.id)).toContain('clutch');
+
+    const dipped = computePlayerAttributes(
+      { ...aProf, ralliesPlayed: 110, clutchRallies: 20, clutchWins: 12, clutchWinPct: 60, clutchDelta: -10 },
+      5
+    );
+    expect(dipped.badges.map((b) => b.id)).not.toContain('clutch');
   });
 
   it('computes server 1 vs 2, outcome tag attribution, side preference, and miss tendency', () => {
@@ -437,6 +502,11 @@ describe('pickleballEngine', () => {
         clutchRallies: 18,
         clutchWins: 9,
         clutchWinPct: 50,
+        clutchDelta: null,
+        gamePointsFaced: 0,
+        gamePointsSaved: 0,
+        gamePointsOwned: 0,
+        gamePointsConverted: 0,
         tagCounts: { ace: 6, winner: 14, net: 15, out: 4, service_fault: 2 },
       },
       5
@@ -749,5 +819,96 @@ describe('pickleballEngine', () => {
     // Undoing Rally 2 restores Team B's manually swapped boxes from Rally 2's snapshot
     const undone = undoLastRally(s, 'A', ['A1', 'A2'], ['B1', 'B2']);
     expect(undone.positions.teamB).toEqual({ right: 'B2', left: 'B1' });
+  });
+
+  it('supports Best of 3 (Bo3) game progression, score reset, and undo across games', () => {
+    let s = createInitialLiveState({
+      gameType: 'doubles',
+      scoringMode: 'side_out',
+      targetScore: 5,
+      winByTwo: false,
+      bestOf: 3,
+      initialServingTeam: 'A',
+      teamAPlayers: ['A1', 'A2'],
+      teamBPlayers: ['B1', 'B2'],
+    });
+
+    // Team A wins Game 1 (5-0)
+    for (let i = 0; i < 5; i++) s = recordRally(s, 'A', 'm_bo3');
+    expect(s.awaitingNextGame).toBe(true);
+    expect(s.winnerTeam).toBeNull();
+    expect(s.gamesWonA).toBe(1);
+    expect(s.completedGames).toHaveLength(1);
+
+    // Advance to Game 2 (Team B serves first)
+    s = startNextBo3Game(s, ['A1', 'A2'], ['B1', 'B2']);
+    expect(s.currentGameNumber).toBe(2);
+    expect(s.awaitingNextGame).toBe(false);
+    expect(s.teamAScore).toBe(0);
+    expect(s.teamBScore).toBe(0);
+    expect(s.servingTeam).toBe('B');
+
+    // Team B wins Game 2 (5-0)
+    for (let i = 0; i < 5; i++) s = recordRally(s, 'B', 'm_bo3');
+    expect(s.awaitingNextGame).toBe(true);
+    expect(s.gamesWonB).toBe(1);
+    expect(s.winnerTeam).toBeNull();
+
+    // Advance to Game 3 (Team A serves first)
+    s = startNextBo3Game(s, ['A1', 'A2'], ['B1', 'B2']);
+    expect(s.currentGameNumber).toBe(3);
+    expect(s.servingTeam).toBe('A');
+
+    // Team A wins Game 3 (5-0) -> Match Over 2-1
+    for (let i = 0; i < 5; i++) s = recordRally(s, 'A', 'm_bo3');
+    expect(s.winnerTeam).toBe('A');
+    expect(s.gamesWonA).toBe(2);
+    expect(s.gamesWonB).toBe(1);
+    expect(s.completedGames).toHaveLength(3);
+
+    // Undo final rally of Game 3 -> back to 4-0 in Game 3
+    const undone = undoLastRally(s, 'A', ['A1', 'A2'], ['B1', 'B2']);
+    expect(undone.winnerTeam).toBeNull();
+    expect(undone.currentGameNumber).toBe(3);
+    expect(undone.teamAScore).toBe(4);
+    expect(undone.gamesWonA).toBe(1);
+    expect(undone.gamesWonB).toBe(1);
+  });
+
+  it('supports optional hard cap at 15 vs uncapped win-by-2 on 11-point games', () => {
+    let capped = createInitialLiveState({
+      gameType: 'singles',
+      scoringMode: 'side_out',
+      targetScore: 11,
+      winByTwo: true,
+      pointCap: 15,
+      initialServingTeam: 'A',
+      teamAPlayers: ['A1', null],
+      teamBPlayers: ['B1', null],
+    });
+    expect(capped.pointCap).toBe(15);
+
+    // Set up 14-14 tie with Team A serving
+    capped = {
+      ...capped,
+      teamAScore: 14,
+      teamBScore: 14,
+      servingTeam: 'A',
+      winnerTeam: null,
+    };
+    expect(isGamePoint(capped)).toBe('A');
+    const cappedWin = recordRally(capped, 'A', 'm_cap');
+    expect(cappedWin.teamAScore).toBe(15);
+    expect(cappedWin.winnerTeam).toBe('A');
+
+    // Without pointCap, 14-14 -> 15-14 does NOT win; must win by 2
+    const uncapped = { ...capped, pointCap: null };
+    expect(isGamePoint(uncapped)).toBeNull();
+    const at15_14 = recordRally(uncapped, 'A', 'm_uncap');
+    expect(at15_14.teamAScore).toBe(15);
+    expect(at15_14.winnerTeam).toBeNull();
+    expect(isGamePoint(at15_14)).toBe('A');
+    const at16_14 = recordRally(at15_14, 'A', 'm_uncap');
+    expect(at16_14.winnerTeam).toBe('A');
   });
 });

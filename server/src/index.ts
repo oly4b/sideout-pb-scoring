@@ -5,7 +5,11 @@ import cors from 'cors';
 import express from 'express';
 import { createInitialLiveState } from '../../shared/pickleballEngine';
 import { computeDuprRatings } from '../../shared/ratingEngine';
-import { generateNextRound } from '../../shared/rotationEngine';
+import {
+  generateNextRound,
+  isSinglesSessionFormat,
+  isTournamentSessionFormat,
+} from '../../shared/rotationEngine';
 import { computePlayerDetailStats, computeStandings } from '../../shared/statsEngine';
 import type { Match, Player } from '../../shared/types';
 import { getRepository } from './db';
@@ -82,11 +86,12 @@ async function syncPlayerRatings(existingPlayers?: Player[]): Promise<Player[]> 
     existingPlayers ? Promise.resolve(existingPlayers) : repo.listPlayers(),
     repo.listMatches(),
   ]);
-  const { ratings } = computeDuprRatings(players, matches);
+  const { ratings: doublesRatings } = computeDuprRatings(players, matches, 'doubles');
+  const { ratings: singlesRatings } = computeDuprRatings(players, matches, 'singles');
   const updatedList: Player[] = [];
 
   for (const p of players) {
-    const computed = ratings.get(p.id)?.rating ?? null;
+    const computed = doublesRatings.get(p.id)?.rating ?? singlesRatings.get(p.id)?.rating ?? null;
     const current = p.skill_rating ?? null;
     if (computed !== current) {
       const updated = await repo.updatePlayer(p.id, { skill_rating: computed });
@@ -218,7 +223,7 @@ async function createMatchesForProposal(params: {
 
   for (const pm of proposalMatches) {
     const isSingles =
-      session.format === 'singles' || pm.teamA.length === 1 || pm.teamB.length === 1;
+      isSinglesSessionFormat(session.format) || pm.teamA.length === 1 || pm.teamB.length === 1;
     const gameType = isSingles ? 'singles' : 'doubles';
     const a1 = playerMap.get(pm.teamA[0]);
     const a2 = pm.teamA[1] ? playerMap.get(pm.teamA[1]) : undefined;
@@ -275,7 +280,7 @@ app.post('/api/sessions', async (req, res) => {
   try {
     const body = req.body ?? {};
     const format = (body.format ?? 'rotating_partners') as import('../../shared/types').SessionFormat;
-    const minPlayers = format === 'singles' ? 3 : 4;
+    const minPlayers = isSinglesSessionFormat(format) ? 3 : 4;
     if (!body.title || !Array.isArray(body.player_ids) || body.player_ids.length < minPlayers) {
       res.status(400).json({ error: `Session title and at least ${minPlayers} players are required` });
       return;
@@ -326,15 +331,43 @@ app.post('/api/sessions/:id/next-round', async (req, res) => {
 
     const players = await repo.listPlayers();
     const playerMap = new Map(players.map((p) => [p.id, p]));
+    const existingMatches = session.matches ?? [];
+
+    if (isTournamentSessionFormat(session.format)) {
+      const currentRoundMatches = existingMatches.filter(
+        (m) => m.round_number === session.current_round
+      );
+      if (currentRoundMatches.some((m) => m.status !== 'completed')) {
+        res.status(400).json({
+          error: 'Complete all current round matches before advancing the tournament.',
+        });
+        return;
+      }
+    }
+
     const nextRoundNumber = session.current_round + 1;
 
     const proposal = generateNextRound({
       format: session.format,
       courtsCount: session.courts_count,
       sessionPlayers: session.players,
-      previousMatches: session.matches ?? [],
+      previousMatches: existingMatches,
       nextRoundNumber,
     });
+
+    if (isTournamentSessionFormat(session.format) && proposal.matches.length === 0) {
+      const updated = await repo.updateSession(session.id, {
+        status: 'completed',
+        ended_at: new Date().toISOString(),
+      });
+      res.json({
+        session: updated,
+        new_matches: [],
+        sitting_out: proposal.sitting_out,
+        tournament_complete: true,
+      });
+      return;
+    }
 
     const createdMatches = await createMatchesForProposal({
       session,
@@ -431,8 +464,10 @@ app.post('/api/matches', async (req, res) => {
     const body = req.body ?? {};
     const gameType = body.game_type ?? 'doubles';
     const scoringMode = body.scoring_mode ?? 'side_out';
-    const targetScore = Number(body.target_score ?? 11) as 7 | 11 | 15 | 21;
+    const targetScore = Number(body.target_score ?? 11) as 5 | 11;
     const winByTwo = body.win_by_two !== false;
+    const pointCap = targetScore === 11 && Number(body.point_cap) === 15 ? 15 : null;
+    const bestOf = body.best_of === 3 ? 3 : 1;
     const participants = Array.isArray(body.participants) ? body.participants : [];
 
     const teamA = participants.filter((p: { team: string }) => p.team === 'A');
@@ -445,6 +480,8 @@ app.post('/api/matches', async (req, res) => {
         scoringMode,
         targetScore,
         winByTwo,
+        pointCap,
+        bestOf,
         initialServingTeam: body.initial_serving_team ?? 'A',
         teamAPlayers: [teamA[0]?.player_id ?? null, teamA[1]?.player_id ?? null],
         teamBPlayers: [teamB[0]?.player_id ?? null, teamB[1]?.player_id ?? null],

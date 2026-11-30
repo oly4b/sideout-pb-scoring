@@ -95,4 +95,38 @@ describe('ratingEngine', () => {
     expect(a1.lastDelta).toBeGreaterThan(0);
     expect(b1.lastDelta).toBeLessThan(0);
   });
+
+  it('computes doubles and singles ratings independently', () => {
+    const players = [
+      makePlayer('a1', 'A1'),
+      makePlayer('a2', 'A2'),
+      makePlayer('b1', 'B1'),
+      makePlayer('b2', 'B2'),
+    ];
+
+    const doublesMatches = [1, 2, 3, 4, 5].map((i) => makeMatch(`d${i}`, i, 11, 4));
+    const singlesMatches: Match[] = [1, 2, 3, 4, 5].map((i) => ({
+      ...makeMatch(`s${i}`, 10 + i, 4, 11),
+      game_type: 'singles',
+      participants: [
+        { match_id: `s${i}`, player_id: 'a1', team: 'A', starting_side: 'right' },
+        { match_id: `s${i}`, player_id: 'b1', team: 'B', starting_side: 'right' },
+      ],
+    }));
+
+    const allMatches = [...doublesMatches, ...singlesMatches];
+    const doublesRes = computeDuprRatings(players, allMatches, 'doubles');
+    const singlesRes = computeDuprRatings(players, allMatches, 'singles');
+
+    // a1 won 5 doubles matches (> 3.0) and lost 5 singles matches (< 3.0)
+    expect(doublesRes.ratings.get('a1')!.gamesPlayed).toBe(5);
+    expect(doublesRes.ratings.get('a1')!.rating).toBeGreaterThan(3.0);
+    expect(singlesRes.ratings.get('a1')!.gamesPlayed).toBe(5);
+    expect(singlesRes.ratings.get('a1')!.rating).toBeLessThan(3.0);
+
+    // a2 only played doubles, so singles remains NR
+    expect(doublesRes.ratings.get('a2')!.rating).toBeGreaterThan(3.0);
+    expect(singlesRes.ratings.get('a2')!.gamesPlayed).toBe(0);
+    expect(singlesRes.ratings.get('a2')!.rating).toBeNull();
+  });
 });

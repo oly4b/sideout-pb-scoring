@@ -224,7 +224,8 @@ export function PlayersView({
               <tr>
                 <th>#</th>
                 <th>{lang === 'ja' ? 'プレイヤー' : 'Player'}</th>
-                <th className="num">{lang === 'ja' ? 'レーティング' : 'Rating'}</th>
+                <th className="num">{lang === 'ja' ? 'ダブルス' : 'Doubles'}</th>
+                <th className="num">{lang === 'ja' ? 'シングルス' : 'Singles'}</th>
                 <th className="num">{lang === 'ja' ? '勝-敗' : 'W-L'}</th>
                 <th className="num">{lang === 'ja' ? '勝率' : 'Win %'}</th>
                 <th className="num">+/-</th>
@@ -263,22 +264,71 @@ export function PlayersView({
                       <span style={{ fontWeight: 700 }}>{row.name}</span>
                     </div>
                   </td>
-                  <td className="num">
-                    <span style={{ fontWeight: 700 }}>{formatRating(row.skill_rating)}</span>
-                    {typeof row.rating_delta === 'number' && row.rating_delta !== 0 && (
+                  <td className="num tabular-nums">
+                    <span
+                      style={{
+                        fontWeight: 700,
+                        color: row.doubles_rating ? 'var(--ink-primary)' : 'var(--ink-muted)',
+                      }}
+                    >
+                      {formatRating(row.doubles_rating)}
+                    </span>
+                    {typeof row.doubles_delta === 'number' && row.doubles_delta !== 0 && (
                       <span
                         style={{
                           marginLeft: 5,
                           fontSize: '0.7rem',
                           fontWeight: 800,
-                          color: row.rating_delta > 0 ? 'var(--brand-emerald)' : 'var(--danger)',
+                          color: row.doubles_delta > 0 ? 'var(--brand-emerald)' : 'var(--danger)',
                         }}
                       >
-                        {row.rating_delta > 0
-                          ? `+${row.rating_delta.toFixed(2)}`
-                          : row.rating_delta.toFixed(2)}
+                        {row.doubles_delta > 0
+                          ? `+${row.doubles_delta.toFixed(2)}`
+                          : row.doubles_delta.toFixed(2)}
                       </span>
                     )}
+                    <span
+                      style={{
+                        marginLeft: 6,
+                        fontSize: '0.72rem',
+                        color: 'var(--ink-muted)',
+                      }}
+                    >
+                      ({row.doubles_wins ?? 0}-{row.doubles_losses ?? 0})
+                    </span>
+                  </td>
+                  <td className="num tabular-nums">
+                    <span
+                      style={{
+                        fontWeight: 700,
+                        color: row.singles_rating ? 'var(--ink-primary)' : 'var(--ink-muted)',
+                      }}
+                    >
+                      {formatRating(row.singles_rating)}
+                    </span>
+                    {typeof row.singles_delta === 'number' && row.singles_delta !== 0 && (
+                      <span
+                        style={{
+                          marginLeft: 5,
+                          fontSize: '0.7rem',
+                          fontWeight: 800,
+                          color: row.singles_delta > 0 ? 'var(--brand-emerald)' : 'var(--danger)',
+                        }}
+                      >
+                        {row.singles_delta > 0
+                          ? `+${row.singles_delta.toFixed(2)}`
+                          : row.singles_delta.toFixed(2)}
+                      </span>
+                    )}
+                    <span
+                      style={{
+                        marginLeft: 6,
+                        fontSize: '0.72rem',
+                        color: 'var(--ink-muted)',
+                      }}
+                    >
+                      ({row.singles_wins ?? 0}-{row.singles_losses ?? 0})
+                    </span>
                   </td>
                   <td className="num">
                     {row.wins}-{row.losses}
@@ -331,30 +381,36 @@ export function PlayersView({
               <div>
                 <h2 style={{ margin: 0, fontSize: '1.18rem', fontWeight: 800 }}>{detail.name}</h2>
                 <div style={{ fontSize: '0.84rem', color: 'var(--ink-secondary)', marginTop: 2 }}>
-                  Skill {formatRating(detail.skill_rating)} · {detail.wins}W – {detail.losses}L (
-                  {detail.win_pct}%) · Diff{' '}
+                  {lang === 'ja' ? 'ダブルス' : 'Doubles'} {formatRating(detail.doubles_rating)} (
+                  {detail.doubles_wins ?? 0}-{detail.doubles_losses ?? 0}) ·{' '}
+                  {lang === 'ja' ? 'シングルス' : 'Singles'} {formatRating(detail.singles_rating)} (
+                  {detail.singles_wins ?? 0}-{detail.singles_losses ?? 0}) ·{' '}
+                  {detail.wins}W – {detail.losses}L ({detail.win_pct}%) · Diff{' '}
                   {detail.point_diff > 0 ? `+${detail.point_diff}` : detail.point_diff}
                 </div>
               </div>
             </div>
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 6 }}>
               <button
                 type="button"
                 id="btn-remove-player"
-                className="btn btn-danger btn-sm"
+                className="btn btn-danger btn-icon btn-sm"
                 onClick={() => {
                   setDeleteConfirmText('');
                   setDeleteTarget(detail);
                 }}
+                aria-label={lang === 'ja' ? 'プレイヤーを削除' : 'Remove player'}
+                title={lang === 'ja' ? 'プレイヤーを削除' : 'Remove player'}
               >
-                <Trash2 size={14} /> {lang === 'ja' ? '削除' : 'Remove'}
+                <Trash2 size={14} />
               </button>
               <button
                 type="button"
-                className="btn btn-ghost btn-icon"
+                className="btn btn-ghost btn-icon btn-sm"
                 onClick={() => setSelectedId(null)}
+                aria-label={lang === 'ja' ? '閉じる' : 'Close'}
               >
-                <X size={18} />
+                <X size={16} />
               </button>
             </div>
           </div>
@@ -364,29 +420,65 @@ export function PlayersView({
               style={{
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 10,
-                padding: '12px 14px',
+                gap: 12,
+                padding: '14px 16px',
                 borderRadius: 'var(--radius-md)',
                 background: 'var(--bg-subtle)',
                 border: '1px solid var(--border-subtle)',
               }}
             >
-              <div className="section-heading" style={{ margin: 0 }}>
-                {lang === 'ja' ? '部門別スキル分析' : 'Department Skill Breakdown'}
-                <span style={{ fontWeight: 500, color: 'var(--ink-muted)', marginLeft: 8 }}>
-                  {lang === 'ja'
-                    ? `(${selectedSkill.ralliesPlayed}ラリー)`
-                    : `(${selectedSkill.ralliesPlayed} rallies)`}
-                </span>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                }}
+              >
+                <div className="section-heading" style={{ margin: 0 }}>
+                  {lang === 'ja' ? '部門別スキル分析' : 'Department Skill Breakdown'}
+                  <span style={{ fontWeight: 500, color: 'var(--ink-muted)', marginLeft: 8 }}>
+                    {lang === 'ja'
+                      ? `(${selectedSkill.ralliesPlayed}ラリー)`
+                      : `(${selectedSkill.ralliesPlayed} rallies)`}
+                  </span>
+                </div>
+                {selectedAttributes?.unlocked && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                    {selectedAttributes.badges.length === 0 ? (
+                      <span className="tag">
+                        {lang === 'ja' ? 'オールラウンダー' : 'All-Rounder'}
+                      </span>
+                    ) : (
+                      selectedAttributes.badges.map((b) => (
+                        <span key={b.id} className="tag tag-live">
+                          {lang === 'ja' ? b.ja : b.en}
+                        </span>
+                      ))
+                    )}
+                    {selectedAttributes.missTendency === 'net' && (
+                      <span className="tag tag-peach">
+                        {lang === 'ja' ? 'ネットミス多め' : 'Net misses'}
+                      </span>
+                    )}
+                    {selectedAttributes.missTendency === 'out' && (
+                      <span className="tag tag-peach">
+                        {lang === 'ja' ? 'アウト多め' : 'Long / Out misses'}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
+
               <div
                 style={{
                   display: 'grid',
                   gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))',
-                  gap: 8,
+                  gap: 10,
                 }}
               >
-                <div className="stat-card" style={{ padding: '10px 12px' }}>
+                <div className="stat-card" style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <div style={{ fontSize: '0.72rem', color: 'var(--ink-muted)', fontWeight: 700 }}>
                     {lang === 'ja' ? 'サーブ得点率' : 'Service Win %'}
                   </div>
@@ -398,179 +490,129 @@ export function PlayersView({
                       ? `${selectedSkill.ptsPerServiceTurn} ${lang === 'ja' ? '点/回' : 'pts/turn'}`
                       : `${selectedSkill.serveWins}/${selectedSkill.servesTotal}`}
                   </div>
+                  {selectedSkill.serveWinPct !== null && (
+                    <div style={{ height: 4, borderRadius: 999, background: 'rgba(148, 163, 184, 0.18)', overflow: 'hidden', marginTop: 2 }}>
+                      <div style={{ width: `${selectedSkill.serveWinPct}%`, height: '100%', background: 'var(--team-a)' }} />
+                    </div>
+                  )}
                 </div>
 
-                <div className="stat-card" style={{ padding: '10px 12px' }}>
+                <div className="stat-card" style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <div style={{ fontSize: '0.72rem', color: 'var(--ink-muted)', fontWeight: 700 }}>
                     {lang === 'ja' ? 'レシーブ勝率' : 'Receiving Win %'}
                   </div>
-                  <div style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--accent)' }}>
+                  <div style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--sky-accent)' }}>
                     {selectedSkill.receiveWinPct !== null ? `${selectedSkill.receiveWinPct}%` : '—'}
                   </div>
                   <div style={{ fontSize: '0.72rem', color: 'var(--ink-secondary)' }}>
                     {selectedSkill.receiveWins}/{selectedSkill.receiveRallies}{' '}
                     {lang === 'ja' ? 'ブレイク' : 'breaks'}
                   </div>
+                  {selectedSkill.receiveWinPct !== null && (
+                    <div style={{ height: 4, borderRadius: 999, background: 'rgba(148, 163, 184, 0.18)', overflow: 'hidden', marginTop: 2 }}>
+                      <div style={{ width: `${selectedSkill.receiveWinPct}%`, height: '100%', background: 'var(--sky-accent)' }} />
+                    </div>
+                  )}
                 </div>
 
-                <div className="stat-card" style={{ padding: '10px 12px' }}>
+                <div className="stat-card" style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <div style={{ fontSize: '0.72rem', color: 'var(--ink-muted)', fontWeight: 700 }}>
-                    {lang === 'ja' ? '左右ボックス別' : 'Right / Left Box'}
+                    {lang === 'ja' ? '左 / 右ボックス別' : 'Left / Right Box'}
                   </div>
                   <div style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--ink-primary)' }}>
-                    {selectedSkill.rightSideWinPct !== null ? `${selectedSkill.rightSideWinPct}%` : '—'}
-                    {' / '}
                     {selectedSkill.leftSideWinPct !== null ? `${selectedSkill.leftSideWinPct}%` : '—'}
+                    {' / '}
+                    {selectedSkill.rightSideWinPct !== null ? `${selectedSkill.rightSideWinPct}%` : '—'}
                   </div>
                   <div style={{ fontSize: '0.72rem', color: 'var(--ink-secondary)' }}>
-                    {lang === 'ja' ? '右(偶数) / 左(奇数)' : 'Even (R) / Odd (L)'}
+                    {lang === 'ja' ? '左(奇数) / 右(偶数)' : 'Odd (L) / Even (R)'}
                   </div>
                 </div>
 
-                <div className="stat-card" style={{ padding: '10px 12px' }}>
+                <div className="stat-card" style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <div style={{ fontSize: '0.72rem', color: 'var(--ink-muted)', fontWeight: 700 }}>
-                    {lang === 'ja' ? '終盤クラッチ' : 'Clutch (8+)'}
+                    {lang === 'ja' ? 'クラッチ' : 'Clutch'}
                   </div>
-                  <div style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--team-b)' }}>
-                    {selectedSkill.clutchWinPct !== null ? `${selectedSkill.clutchWinPct}%` : '—'}
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+                    <span style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--team-b)' }}>
+                      {selectedSkill.clutchWinPct !== null ? `${selectedSkill.clutchWinPct}%` : '—'}
+                    </span>
+                    {selectedSkill.clutchDelta !== null && selectedSkill.clutchDelta !== 0 && (
+                      <span
+                        style={{
+                          fontSize: '0.72rem',
+                          fontWeight: 800,
+                          color:
+                            selectedSkill.clutchDelta > 0
+                              ? 'var(--brand-emerald)'
+                              : 'var(--danger)',
+                        }}
+                        title={
+                          lang === 'ja'
+                            ? '通常時ラリー勝率との差'
+                            : 'Difference vs. overall rally win rate'
+                        }
+                      >
+                        {selectedSkill.clutchDelta > 0
+                          ? `+${selectedSkill.clutchDelta}%`
+                          : `${selectedSkill.clutchDelta}%`}
+                      </span>
+                    )}
                   </div>
                   <div style={{ fontSize: '0.72rem', color: 'var(--ink-secondary)' }}>
-                    {selectedSkill.clutchWins}/{selectedSkill.clutchRallies}{' '}
-                    {lang === 'ja' ? 'ラリー' : 'rallies'}
+                    {lang === 'ja'
+                      ? `接戦 ${selectedSkill.clutchWins}/${selectedSkill.clutchRallies}`
+                      : `${selectedSkill.clutchWins}/${selectedSkill.clutchRallies} tight`}
                   </div>
+                  {selectedSkill.clutchWinPct !== null && (
+                    <div style={{ height: 4, borderRadius: 999, background: 'rgba(148, 163, 184, 0.18)', overflow: 'hidden', marginTop: 2 }}>
+                      <div style={{ width: `${selectedSkill.clutchWinPct}%`, height: '100%', background: 'var(--team-b)' }} />
+                    </div>
+                  )}
                 </div>
+
+                {selectedAttributes?.unlocked && selectedAttributes.axes.consistency !== null && (
+                  <div className="stat-card" style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <div style={{ fontSize: '0.72rem', color: 'var(--ink-muted)', fontWeight: 700 }}>
+                      {lang === 'ja' ? '安定性' : 'Consistency'}
+                    </div>
+                    <div style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--brand-emerald)' }}>
+                      {selectedAttributes.axes.consistency}%
+                    </div>
+                    <div style={{ fontSize: '0.72rem', color: 'var(--ink-secondary)' }}>
+                      {lang === 'ja' ? 'ノーミス率' : 'Clean rally rate'}
+                    </div>
+                    <div style={{ height: 4, borderRadius: 999, background: 'rgba(148, 163, 184, 0.18)', overflow: 'hidden', marginTop: 2 }}>
+                      <div style={{ width: `${selectedAttributes.axes.consistency}%`, height: '100%', background: 'var(--brand-emerald)' }} />
+                    </div>
+                  </div>
+                )}
               </div>
 
               {Object.values(selectedSkill.tagCounts).some((v) => (v ?? 0) > 0) && (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
                   <span style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--ink-muted)' }}>
-                    {lang === 'ja' ? 'ショット別記録:' : 'Shot Tags:'}
+                    {lang === 'ja' ? 'ショット別:' : 'Shots:'}
                   </span>
-                  {RALLY_OUTCOME_TAGS.filter((t) => (selectedSkill.tagCounts[t.id] ?? 0) > 0).map((t) => (
-                    <span key={t.id} className="tag tag-lime">
-                      {lang === 'ja' ? t.ja : t.en} · {selectedSkill.tagCounts[t.id]}
-                    </span>
-                  ))}
+                  {RALLY_OUTCOME_TAGS.filter((t) => (selectedSkill.tagCounts[t.id] ?? 0) > 0).map((t) => {
+                    const isPositive = t.id === 'ace' || t.id === 'winner';
+                    return (
+                      <span
+                        key={t.id}
+                        className={`tag ${isPositive ? 'tag-live' : 'tag-peach'}`}
+                      >
+                        {lang === 'ja' ? t.ja : t.en} · {selectedSkill.tagCounts[t.id]}
+                      </span>
+                    );
+                  })}
                 </div>
               )}
 
-              {selectedAttributes && (
-                <div
-                  style={{
-                    borderTop: '1px solid var(--border-subtle)',
-                    paddingTop: 10,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 8,
-                  }}
-                >
-                  {!selectedAttributes.unlocked ? (
-                    <div style={{ fontSize: '0.76rem', color: 'var(--ink-muted)', fontWeight: 600 }}>
-                      {lang === 'ja'
-                        ? `プレイスタイル解放条件: ${detail.games_played}/${MIN_MATCHES_FOR_RATING}試合 (レーティング解放) · ${selectedSkill.ralliesPlayed}/${MIN_RALLIES_FOR_ATTRIBUTES}ラリー`
-                        : `Unlock playstyle attributes at ${MIN_MATCHES_FOR_RATING} rated games (${detail.games_played}/${MIN_MATCHES_FOR_RATING}) & ${MIN_RALLIES_FOR_ATTRIBUTES} rallies (${selectedSkill.ralliesPlayed}/${MIN_RALLIES_FOR_ATTRIBUTES})`}
-                    </div>
-                  ) : (
-                    <>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                        <span style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--ink-muted)' }}>
-                          {lang === 'ja' ? 'プレイスタイル:' : 'Playstyle:'}
-                        </span>
-                        {selectedAttributes.badges.length === 0 ? (
-                          <span className="tag">
-                            {lang === 'ja' ? 'オールラウンダー' : 'All-Rounder'}
-                          </span>
-                        ) : (
-                          selectedAttributes.badges.map((b) => (
-                            <span key={b.id} className="tag tag-live">
-                              {lang === 'ja' ? b.ja : b.en}
-                            </span>
-                          ))
-                        )}
-                        {selectedAttributes.missTendency === 'net' && (
-                          <span className="tag tag-peach">
-                            {lang === 'ja' ? '傾向: ネットミス多め' : 'Tendency: Net misses'}
-                          </span>
-                        )}
-                        {selectedAttributes.missTendency === 'out' && (
-                          <span className="tag tag-peach">
-                            {lang === 'ja' ? '傾向: アウト多め' : 'Tendency: Long / Out misses'}
-                          </span>
-                        )}
-                      </div>
-
-                      <div
-                        style={{
-                          display: 'grid',
-                          gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
-                          gap: 8,
-                        }}
-                      >
-                        {(
-                          [
-                            {
-                              key: 'serve',
-                              label: lang === 'ja' ? 'サーブ' : 'Serve',
-                              val: selectedAttributes.axes.serve,
-                              color: 'var(--team-a)',
-                            },
-                            {
-                              key: 'receive',
-                              label: lang === 'ja' ? 'レシーブ' : 'Return',
-                              val: selectedAttributes.axes.receive,
-                              color: 'var(--accent)',
-                            },
-                            {
-                              key: 'clutch',
-                              label: lang === 'ja' ? 'クラッチ' : 'Clutch',
-                              val: selectedAttributes.axes.clutch,
-                              color: 'var(--team-b)',
-                            },
-                            {
-                              key: 'consistency',
-                              label: lang === 'ja' ? '安定性' : 'Consistency',
-                              val: selectedAttributes.axes.consistency,
-                              color: 'var(--brand-emerald)',
-                            },
-                          ] as const
-                        ).map((axis) => (
-                          <div key={axis.key} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                            <div
-                              style={{
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                fontSize: '0.72rem',
-                                fontWeight: 700,
-                              }}
-                            >
-                              <span style={{ color: 'var(--ink-secondary)' }}>{axis.label}</span>
-                              <span style={{ color: 'var(--ink-primary)' }}>
-                                {axis.val !== null ? axis.val : '—'}
-                              </span>
-                            </div>
-                            <div
-                              style={{
-                                height: 5,
-                                borderRadius: 999,
-                                background: 'rgba(148, 163, 184, 0.2)',
-                                overflow: 'hidden',
-                              }}
-                            >
-                              {axis.val !== null && (
-                                <div
-                                  style={{
-                                    width: `${axis.val}%`,
-                                    height: '100%',
-                                    background: axis.color,
-                                  }}
-                                />
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </>
-                  )}
+              {selectedAttributes && !selectedAttributes.unlocked && (
+                <div style={{ fontSize: '0.76rem', color: 'var(--ink-muted)', fontWeight: 600 }}>
+                  {lang === 'ja'
+                    ? `プレイスタイル解放条件: ${detail.games_played}/${MIN_MATCHES_FOR_RATING}試合 (レーティング解放) · ${selectedSkill.ralliesPlayed}/${MIN_RALLIES_FOR_ATTRIBUTES}ラリー`
+                    : `Unlock playstyle attributes at ${MIN_MATCHES_FOR_RATING} rated games (${detail.games_played}/${MIN_MATCHES_FOR_RATING}) & ${MIN_RALLIES_FOR_ATTRIBUTES} rallies (${selectedSkill.ralliesPlayed}/${MIN_RALLIES_FOR_ATTRIBUTES})`}
                 </div>
               )}
             </div>

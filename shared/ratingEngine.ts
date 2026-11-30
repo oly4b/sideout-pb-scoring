@@ -1,9 +1,11 @@
-import type { Match, Player } from './types';
+import type { GameType, Match, Player } from './types';
 
 export interface PlayerRatingState {
   rating: number | null;
   lastDelta: number | null;
   gamesPlayed: number;
+  wins: number;
+  losses: number;
 }
 
 export interface MatchRatingDelta {
@@ -48,7 +50,8 @@ export function formatRating(rating: number | null | undefined): string {
  */
 export function computeDuprRatings(
   players: Player[],
-  matches: Match[]
+  matches: Match[],
+  gameType?: GameType
 ): DuprRatingResult {
   const internalRatings = new Map<string, number>();
   const ratings = new Map<string, PlayerRatingState>();
@@ -57,11 +60,13 @@ export function computeDuprRatings(
       rating: null,
       lastDelta: null,
       gamesPlayed: 0,
+      wins: 0,
+      losses: 0,
     });
   }
 
   const completed = matches
-    .filter((m) => m.status === 'completed' && m.winner_team !== null)
+    .filter((m) => m.status === 'completed' && m.winner_team !== null && (!gameType || m.game_type === gameType))
     .sort((a, b) => {
       const tA = new Date(a.completed_at ?? a.started_at).getTime();
       const tB = new Date(b.completed_at ?? b.started_at).getTime();
@@ -108,36 +113,54 @@ export function computeDuprRatings(
     let sumDeltaB = 0;
 
     for (const id of teamAIds) {
-      const state = ratings.get(id) ?? { rating: null, lastDelta: null, gamesPlayed: 0 };
+      const state = ratings.get(id) ?? {
+        rating: null,
+        lastDelta: null,
+        gamesPlayed: 0,
+        wins: 0,
+        losses: 0,
+      };
       const k = getKFactor(state.gamesPlayed);
       const prev = internalRatings.get(id) ?? courtFallback;
       const delta = round2(k * (actualA - expectedA));
       const nextInternal = clampRating(prev + delta);
       const actualDelta = round2(nextInternal - prev);
       const nextGames = state.gamesPlayed + 1;
+      const won = m.winner_team === 'A';
       internalRatings.set(id, nextInternal);
       ratings.set(id, {
         rating: nextGames >= MIN_MATCHES_FOR_RATING ? nextInternal : null,
         lastDelta: nextGames >= MIN_MATCHES_FOR_RATING ? actualDelta : null,
         gamesPlayed: nextGames,
+        wins: state.wins + (won ? 1 : 0),
+        losses: state.losses + (won ? 0 : 1),
       });
       playerDeltas[id] = actualDelta;
       sumDeltaA += actualDelta;
     }
 
     for (const id of teamBIds) {
-      const state = ratings.get(id) ?? { rating: null, lastDelta: null, gamesPlayed: 0 };
+      const state = ratings.get(id) ?? {
+        rating: null,
+        lastDelta: null,
+        gamesPlayed: 0,
+        wins: 0,
+        losses: 0,
+      };
       const k = getKFactor(state.gamesPlayed);
       const prev = internalRatings.get(id) ?? courtFallback;
       const delta = round2(k * (actualB - expectedB));
       const nextInternal = clampRating(prev + delta);
       const actualDelta = round2(nextInternal - prev);
       const nextGames = state.gamesPlayed + 1;
+      const won = m.winner_team === 'B';
       internalRatings.set(id, nextInternal);
       ratings.set(id, {
         rating: nextGames >= MIN_MATCHES_FOR_RATING ? nextInternal : null,
         lastDelta: nextGames >= MIN_MATCHES_FOR_RATING ? actualDelta : null,
         gamesPlayed: nextGames,
+        wins: state.wins + (won ? 1 : 0),
+        losses: state.losses + (won ? 0 : 1),
       });
       playerDeltas[id] = actualDelta;
       sumDeltaB += actualDelta;
@@ -151,4 +174,20 @@ export function computeDuprRatings(
   }
 
   return { ratings, matchDeltas };
+}
+
+export interface SeparateDuprRatings {
+  doubles: DuprRatingResult;
+  singles: DuprRatingResult;
+}
+
+/** Computes completely independent DUPR-style ratings for doubles and singles matches. */
+export function computeSeparateDuprRatings(
+  players: Player[],
+  matches: Match[]
+): SeparateDuprRatings {
+  return {
+    doubles: computeDuprRatings(players, matches, 'doubles'),
+    singles: computeDuprRatings(players, matches, 'singles'),
+  };
 }

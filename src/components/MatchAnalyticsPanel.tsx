@@ -329,8 +329,8 @@ export function MatchAnalyticsPanel({ match, lang, compact = false }: MatchAnaly
         {a.clutchRallies > 0 && (
           <span className="tag">
             {isJa
-              ? `終盤接戦: ${a.clutchWinsA}-${a.clutchWinsB}`
-              : `Clutch (${Math.max(1, match.target_score - 3)}+): ${a.clutchWinsA}-${a.clutchWinsB}`}
+              ? `接戦クラッチ: ${a.clutchWinsA}-${a.clutchWinsB}`
+              : `Clutch: ${a.clutchWinsA}-${a.clutchWinsB}`}
           </span>
         )}
         {a.preSwitch && a.postSwitch && (

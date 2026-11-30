@@ -34,6 +34,7 @@ interface SideoutMatchStageProps {
   onSwapServer: () => void;
   onSwapBoxes: (team: TeamId) => void;
   onFinishEarly: () => void;
+  onNextGame?: () => void;
   onRematch: () => void;
   onBack: () => void;
 }
@@ -52,7 +53,11 @@ function getCardBadge(
     return { text: isJa ? 'ゲームポイント' : 'Game point', tone: 'win' };
   }
   const minMargin = liveState.winByTwo ? 2 : 1;
-  const needed = Math.max(liveState.targetScore - score, otherScore + minMargin - score);
+  const rawNeeded = Math.max(liveState.targetScore - score, otherScore + minMargin - score);
+  const needed =
+    liveState.pointCap != null
+      ? Math.min(rawNeeded, Math.max(1, liveState.pointCap - score))
+      : rawNeeded;
   if (needed === 1) {
     return { text: isJa ? 'あと1点' : '1 to win', tone: 'close' };
   }
@@ -81,6 +86,7 @@ export function SideoutMatchStage({
   onSwapServer,
   onSwapBoxes,
   onFinishEarly,
+  onNextGame,
   onRematch,
   onBack,
 }: SideoutMatchStageProps) {
@@ -89,9 +95,17 @@ export function SideoutMatchStage({
   const [transitionCue, setTransitionCue] = useState<CourtTransitionCue>(null);
 
   const switchThreshold = Math.ceil(liveState.targetScore / 2);
-  const autoSwitched =
-    autoSwitchEnds &&
+  const isBo3 = (liveState.bestOf ?? 1) === 3;
+  const gameNum = liveState.currentGameNumber ?? 1;
+  const hasBo3Game3HalfwaySwitch = isBo3 && liveState.targetScore !== 5;
+  const game3Halfway =
+    hasBo3Game3HalfwaySwitch &&
+    gameNum === 3 &&
     Math.max(liveState.teamAScore, liveState.teamBScore) >= switchThreshold;
+  const autoSwitched = isBo3
+    ? gameNum === 2 || (gameNum === 3 && !game3Halfway)
+    : autoSwitchEnds &&
+      Math.max(liveState.teamAScore, liveState.teamBScore) >= switchThreshold;
   const endsSwitched = manualFlip ? !autoSwitched : autoSwitched;
 
   const prevEndsRef = useRef(endsSwitched);
@@ -154,7 +168,11 @@ export function SideoutMatchStage({
       lastRally.team_b_score - (lastRally.rally_winner === 'B' && lastRally.event_type === 'point' ? 1 : 0)
     );
     const currMax = Math.max(liveState.teamAScore, liveState.teamBScore);
-    if (autoSwitchEnds && prevMax < switchThreshold && currMax >= switchThreshold) {
+    if (
+      (isBo3 ? hasBo3Game3HalfwaySwitch && gameNum === 3 : autoSwitchEnds) &&
+      prevMax < switchThreshold &&
+      currMax >= switchThreshold
+    ) {
       statusPrefix = isJa ? 'エンド交代' : 'SWITCH ENDS';
     } else if (lastRally.event_type === 'side_out') {
       statusPrefix = isJa ? 'サイドアウト' : 'SIDE OUT';
@@ -233,8 +251,18 @@ export function SideoutMatchStage({
             transition={{ duration: 0.16 }}
             className="sideout-hud-pill"
           >
+            {isBo3 && (
+              <>
+                BO3 G{gameNum} ({liveState.gamesWonA ?? 0}-{liveState.gamesWonB ?? 0}) &nbsp;·&nbsp;{' '}
+              </>
+            )}
             {statusPrefix} &nbsp;·&nbsp;{' '}
             {isJa ? `${liveState.targetScore}点先取` : `TO ${liveState.targetScore}`}
+            {liveState.pointCap
+              ? isJa
+                ? ` · 上限${liveState.pointCap}`
+                : ` · CAP ${liveState.pointCap}`
+              : ''}
           </motion.div>
         </AnimatePresence>
 
@@ -264,6 +292,36 @@ export function SideoutMatchStage({
         onRally={onRally}
       />
 
+      {liveState.awaitingNextGame && onNextGame && (
+        <div
+          className="winner-banner"
+          style={{
+            margin: '4px 0',
+            padding: '10px 14px',
+            borderRadius: 14,
+          }}
+        >
+          <div style={{ fontWeight: 800, fontSize: '0.88rem' }}>
+            {isJa
+              ? `第${gameNum}ゲーム終了 (${liveState.teamAScore}–${liveState.teamBScore})`
+              : `Game ${gameNum} Final (${liveState.teamAScore}–${liveState.teamBScore})`}
+          </div>
+          <button type="button" className="btn btn-lime btn-sm" onClick={onNextGame}>
+            {gameNum === 1
+              ? isJa
+                ? '第2ゲーム開始（エンド交代）'
+                : 'Start Game 2 (Switch Ends)'
+              : hasBo3Game3HalfwaySwitch
+                ? isJa
+                  ? `第3ゲーム開始（${switchThreshold}点で交代）`
+                  : `Start Game 3 (Switch @${switchThreshold})`
+                : isJa
+                  ? '第3ゲーム開始'
+                  : 'Start Game 3'}
+          </button>
+        </div>
+      )}
+
       {/* Bottom Scoreboard Cards + Center Controls */}
       <div className="sideout-bottom-deck">
         <motion.button
@@ -272,7 +330,7 @@ export function SideoutMatchStage({
           className="sideout-score-card is-team-a"
           whileTap={{ scale: 0.96 }}
           onClick={() => onRally('A')}
-          disabled={Boolean(liveState.winnerTeam)}
+          disabled={Boolean(liveState.winnerTeam || liveState.awaitingNextGame)}
         >
           <span className="sideout-card-name">{activeMatch.team_a_name}</span>
           <RollingNumber value={liveState.teamAScore} className="sideout-card-score" />
@@ -313,7 +371,7 @@ export function SideoutMatchStage({
           className="sideout-score-card is-team-b"
           whileTap={{ scale: 0.96 }}
           onClick={() => onRally('B')}
-          disabled={Boolean(liveState.winnerTeam)}
+          disabled={Boolean(liveState.winnerTeam || liveState.awaitingNextGame)}
         >
           <span className="sideout-card-name">{activeMatch.team_b_name}</span>
           <RollingNumber value={liveState.teamBScore} className="sideout-card-score" />
@@ -352,20 +410,22 @@ export function SideoutMatchStage({
         >
           <Users size={13} /> {isJa ? 'エンド反転' : 'Flip Ends'}
         </button>
-        <button
-          type="button"
-          className={`sideout-util-btn ${autoSwitchEnds ? 'is-accent' : ''}`}
-          onClick={onToggleAutoSwitchEnds}
-          title={
-            isJa
-              ? `${switchThreshold}点で自動エンド交代`
-              : `Automatically switch ends at ${switchThreshold}`
-          }
-        >
-          {isJa
-            ? `${switchThreshold}点交代: ${autoSwitchEnds ? 'ON' : 'OFF'}`
-            : `Switch @${switchThreshold}: ${autoSwitchEnds ? 'On' : 'Off'}`}
-        </button>
+        {!isBo3 && liveState.targetScore !== 5 && (
+          <button
+            type="button"
+            className={`sideout-util-btn ${autoSwitchEnds ? 'is-accent' : ''}`}
+            onClick={onToggleAutoSwitchEnds}
+            title={
+              isJa
+                ? `${switchThreshold}点で自動エンド交代`
+                : `Automatically switch ends at ${switchThreshold}`
+            }
+          >
+            {isJa
+              ? `${switchThreshold}点交代: ${autoSwitchEnds ? 'ON' : 'OFF'}`
+              : `Switch @${switchThreshold}: ${autoSwitchEnds ? 'On' : 'Off'}`}
+          </button>
+        )}
         {liveState.gameType === 'doubles' && (
           <>
             <button

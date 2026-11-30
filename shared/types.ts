@@ -1,6 +1,6 @@
 export type GameType = 'doubles' | 'singles';
 export type ScoringMode = 'side_out' | 'rally';
-export type TargetScore = 7 | 11 | 15 | 21;
+export type TargetScore = 5 | 11;
 export type TeamId = 'A' | 'B';
 export type CourtSide = 'right' | 'left';
 export type MatchStatus = 'scheduled' | 'in_progress' | 'completed';
@@ -9,7 +9,9 @@ export type SessionFormat =
   | 'rotating_partners'
   | 'set_partners'
   | 'king_of_court'
-  | 'singles';
+  | 'singles'
+  | 'doubles_tournament'
+  | 'singles_tournament';
 export type SessionStatus = 'active' | 'completed';
 export type RallyEventType = 'point' | 'server_change' | 'side_out';
 
@@ -52,8 +54,16 @@ export interface RallyEvent {
   receiving_player_id?: string | null;
   serving_side?: CourtSide | null;
   positions?: CourtPositions | null;
+  game_number?: 1 | 2 | 3;
   outcome_tag?: RallyOutcomeTag | null;
   outcome_player_id?: string | null;
+}
+
+export interface Bo3GameResult {
+  gameNumber: 1 | 2 | 3;
+  teamAScore: number;
+  teamBScore: number;
+  winnerTeam: TeamId;
 }
 
 export interface CourtPositions {
@@ -72,6 +82,13 @@ export interface LiveGameState {
   scoringMode: ScoringMode;
   targetScore: TargetScore;
   winByTwo: boolean;
+  pointCap?: number | null;
+  bestOf?: 1 | 3;
+  currentGameNumber?: 1 | 2 | 3;
+  gamesWonA?: number;
+  gamesWonB?: number;
+  completedGames?: Bo3GameResult[];
+  awaitingNextGame?: boolean;
   teamAScore: number;
   teamBScore: number;
   servingTeam: TeamId;
@@ -147,6 +164,14 @@ export interface PlayerStanding {
   avatar_color: string;
   skill_rating: number | null;
   rating_delta?: number | null;
+  doubles_rating?: number | null;
+  doubles_delta?: number | null;
+  doubles_wins?: number;
+  doubles_losses?: number;
+  singles_rating?: number | null;
+  singles_delta?: number | null;
+  singles_wins?: number;
+  singles_losses?: number;
   games_played: number;
   wins: number;
   losses: number;

@@ -10,8 +10,8 @@ Designed as a unified companion app to [**桃dinks Session Scheduler**](https://
 
 ### 1. Live Court Scorekeeper (`Play`)
 - **Official Pickleball Rules (`shared/pickleballEngine.ts`)**:
-  - **Side-Out (0-0-2 start)** and **Rally** scoring modes.
-  - **Doubles** & **Singles** support with target scores of **11, 15, or 21**, configurable **Win by 2**, and **Switch ends (6)** (auto-enabled for outdoor sessions).
+  - Official **Side-Out (0-0-2 start)** scoring.
+  - **Doubles** & **Singles** support with target scores of **5** (first to 5, no end-switch) or **11** (always Win by 2, optional Switch ends at 6).
 - **Interactive Match Stage (`src/components/match/`)**:
   - **Court View (`SideoutCourtCanvas`)**: Top-down pickleball court showing live left/right service boxes, automatic box swaps on points scored, and active server highlighting.
   - **Big Scoreboard View (`SideoutMatchStage`, `RollingDigit`)**: High-contrast spectator view with animated rolling digits, `FlameBadge` hot-streak indicators, `PickleballMascot`, and `GoodGameOverlay` match-completion celebration.
@@ -39,7 +39,7 @@ Designed as a unified companion app to [**桃dinks Session Scheduler**](https://
   - Search and filter by player, match status (`All` / `Final` / `Live`), and session, with **`Upset`** (`番狂わせ`) badges on underdog wins (`0.15+` rating gap).
   - **Score Progression SVG chart**, **Rally-by-Rally Timeline** (with outcome tags), and comprehensive **Match Analytics** (Serve Win %, Pts/Possession, Break % & Side-Outs, Server 1 vs. 2, Longest Run, Max Lead, Game Points Saved, Lead Changes, Ties, Comebacks, Clutch Rallies, Rally Pace, Pre/Post-Switch Splits, and Rally Endings).
 - **Dynamic DUPR-Style Rating Engine (`shared/ratingEngine.ts`)**:
-  - New players start unrated (`NR`, `3.0` internal baseline) and unlock public ratings after `5` completed matches based on opponent strength, match outcome, and point-margin sensitivity.
+  - Tracks **Doubles** and **Singles** ratings separately; new players start unrated (`NR`, `3.0` internal baseline) and unlock public ratings after `5` completed matches based on opponent strength, match outcome, and point-margin sensitivity.
 - **Player Skill Profiles, Attributes & Splits (`PlayersView`, `shared/pickleballEngine.ts`, `shared/statsEngine.ts`)**:
   - Club leaderboard (`Rating`, `W-L`, `Win %`, `+/-`, `Streak`) and typed-confirmation player removal.
   - **Department Skill Breakdown**: Service Win % & Pts/Turn, Receiving Win % & Breaks, Right/Left Box Win %, Clutch (8+) Win %, and Shot Tags.

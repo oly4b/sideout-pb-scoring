@@ -21,6 +21,8 @@ export interface CreateLiveStateOptions {
   scoringMode: ScoringMode;
   targetScore: TargetScore;
   winByTwo: boolean;
+  pointCap?: number | null;
+  bestOf?: 1 | 3;
   initialServingTeam?: TeamId;
   teamAPlayers: [string | null, string | null]; // [right, left]
   teamBPlayers: [string | null, string | null]; // [right, left]
@@ -38,6 +40,13 @@ export function createInitialLiveState(opts: CreateLiveStateOptions): LiveGameSt
     scoringMode: opts.scoringMode,
     targetScore: opts.targetScore,
     winByTwo: opts.winByTwo,
+    pointCap: opts.targetScore === 11 ? (opts.pointCap ?? null) : null,
+    bestOf: opts.bestOf ?? 1,
+    currentGameNumber: 1,
+    gamesWonA: 0,
+    gamesWonB: 0,
+    completedGames: [],
+    awaitingNextGame: false,
     teamAScore: 0,
     teamBScore: 0,
     servingTeam,
@@ -147,13 +156,18 @@ export function getActiveServerPlayerId(state: LiveGameState): string | null {
   return teamPos[side];
 }
 
-/** Checks whether either team has reached `targetScore` (respecting `winByTwo`) and returns the winning `TeamId`. */
+/** Checks whether either team has reached `targetScore` (respecting `winByTwo` and optional `pointCap`) and returns the winning `TeamId`. */
 export function checkWinner(
   teamAScore: number,
   teamBScore: number,
   targetScore: number,
-  winByTwo: boolean
+  winByTwo: boolean,
+  pointCap?: number | null
 ): TeamId | null {
+  if (pointCap != null) {
+    if (teamAScore >= pointCap && teamAScore > teamBScore) return 'A';
+    if (teamBScore >= pointCap && teamBScore > teamAScore) return 'B';
+  }
   const minMargin = winByTwo ? 2 : 1;
   if (teamAScore >= targetScore && teamAScore - teamBScore >= minMargin) {
     return 'A';
@@ -168,14 +182,17 @@ export function checkWinner(
 export function isGamePoint(state: LiveGameState): TeamId | null {
   if (state.winnerTeam) return null;
   const minMargin = state.winByTwo ? 2 : 1;
+  const cap = state.pointCap ?? null;
   const aCanWin =
     (state.scoringMode === 'rally' || state.servingTeam === 'A') &&
-    state.teamAScore + 1 >= state.targetScore &&
-    state.teamAScore + 1 - state.teamBScore >= minMargin;
+    ((state.teamAScore + 1 >= state.targetScore &&
+      state.teamAScore + 1 - state.teamBScore >= minMargin) ||
+      (cap != null && state.teamAScore + 1 >= cap && state.teamAScore + 1 > state.teamBScore));
   const bCanWin =
     (state.scoringMode === 'rally' || state.servingTeam === 'B') &&
-    state.teamBScore + 1 >= state.targetScore &&
-    state.teamBScore + 1 - state.teamAScore >= minMargin;
+    ((state.teamBScore + 1 >= state.targetScore &&
+      state.teamBScore + 1 - state.teamAScore >= minMargin) ||
+      (cap != null && state.teamBScore + 1 >= cap && state.teamBScore + 1 > state.teamAScore));
 
   if (aCanWin) return 'A';
   if (bCanWin) return 'B';
@@ -195,7 +212,7 @@ export function recordRally(
   rallyWinner: TeamId,
   matchId: string
 ): LiveGameState {
-  if (state.winnerTeam) {
+  if (state.winnerTeam || state.awaitingNextGame) {
     return state;
   }
 
@@ -268,7 +285,38 @@ export function recordRally(
     }
   }
 
-  const winnerTeam = checkWinner(teamAScore, teamBScore, state.targetScore, state.winByTwo);
+  const gameWinner = checkWinner(
+    teamAScore,
+    teamBScore,
+    state.targetScore,
+    state.winByTwo,
+    state.pointCap
+  );
+  const isBo3 = (state.bestOf ?? 1) === 3;
+  const currentGameNumber = (state.currentGameNumber ?? 1) as 1 | 2 | 3;
+  let gamesWonA = state.gamesWonA ?? 0;
+  let gamesWonB = state.gamesWonB ?? 0;
+  let completedGames = [...(state.completedGames ?? [])];
+  let awaitingNextGame = false;
+  let winnerTeam: TeamId | null = gameWinner;
+
+  if (isBo3 && gameWinner) {
+    completedGames = [
+      ...completedGames,
+      { gameNumber: currentGameNumber, teamAScore, teamBScore, winnerTeam: gameWinner },
+    ];
+    if (gameWinner === 'A') gamesWonA += 1;
+    else gamesWonB += 1;
+
+    if (gamesWonA >= 2) {
+      winnerTeam = 'A';
+    } else if (gamesWonB >= 2) {
+      winnerTeam = 'B';
+    } else {
+      winnerTeam = null;
+      awaitingNextGame = true;
+    }
+  }
 
   const nextStateBase: LiveGameState = {
     ...state,
@@ -278,6 +326,11 @@ export function recordRally(
     serverNumber,
     positions,
     winnerTeam,
+    currentGameNumber,
+    gamesWonA,
+    gamesWonB,
+    completedGames,
+    awaitingNextGame,
     isFirstServeOfGame: false,
     rallies: state.rallies,
     redoStack: [],
@@ -299,6 +352,7 @@ export function recordRally(
     serving_player_id: preServingPlayerId,
     receiving_player_id: preReceivingPlayerId,
     serving_side: preServingSide,
+    game_number: currentGameNumber,
     positions: {
       teamA: { ...state.positions.teamA },
       teamB: { ...state.positions.teamB },
@@ -310,6 +364,43 @@ export function recordRally(
   return {
     ...nextStateBase,
     rallies: [...state.rallies, rallyEvent],
+    version: (state.version ?? state.rallies.length) + 1,
+  };
+}
+
+/** Advances a Best-of-3 match from `awaitingNextGame` to the next game, resetting scores and alternating first server. */
+export function startNextBo3Game(
+  state: LiveGameState,
+  initialTeamAPlayers: [string | null, string | null],
+  initialTeamBPlayers: [string | null, string | null]
+): LiveGameState {
+  if ((state.bestOf ?? 1) !== 3 || !state.awaitingNextGame || state.winnerTeam) {
+    return state;
+  }
+  const nextGameNum = Math.min(3, (state.currentGameNumber ?? 1) + 1) as 1 | 2 | 3;
+  const nextServingTeam: TeamId = nextGameNum === 2 ? 'B' : 'A';
+  const serverNumber: 1 | 2 =
+    state.gameType === 'doubles' && state.scoringMode === 'side_out' ? 2 : 1;
+
+  return {
+    ...state,
+    currentGameNumber: nextGameNum,
+    awaitingNextGame: false,
+    teamAScore: 0,
+    teamBScore: 0,
+    servingTeam: nextServingTeam,
+    serverNumber,
+    isFirstServeOfGame: true,
+    positions: {
+      teamA: {
+        right: initialTeamAPlayers[0] ?? null,
+        left: state.gameType === 'doubles' ? (initialTeamAPlayers[1] ?? null) : null,
+      },
+      teamB: {
+        right: initialTeamBPlayers[0] ?? null,
+        left: state.gameType === 'doubles' ? (initialTeamBPlayers[1] ?? null) : null,
+      },
+    },
     version: (state.version ?? state.rallies.length) + 1,
   };
 }
@@ -332,12 +423,17 @@ export function undoLastRally(
     scoringMode: state.scoringMode,
     targetScore: state.targetScore,
     winByTwo: state.winByTwo,
+    pointCap: state.pointCap ?? null,
+    bestOf: state.bestOf ?? 1,
     initialServingTeam,
     teamAPlayers: initialTeamAPlayers,
     teamBPlayers: initialTeamBPlayers,
   });
 
   for (const r of remainingRallies) {
+    if (rebuilt.awaitingNextGame && (r.game_number ?? 1) > (rebuilt.currentGameNumber ?? 1)) {
+      rebuilt = startNextBo3Game(rebuilt, initialTeamAPlayers, initialTeamBPlayers);
+    }
     rebuilt = recordRally(rebuilt, r.rally_winner, r.match_id);
   }
   // Preserve original timestamps/ids for remaining rallies
@@ -500,6 +596,35 @@ export interface MatchAnalytics {
   postSwitch: MatchSplitAnalytics | null;
 }
 
+function getPressureState(params: {
+  prevA: number;
+  prevB: number;
+  server: TeamId;
+  targetScore: number;
+  winByTwo: boolean;
+  scoringMode: ScoringMode;
+}): { aAtGamePoint: boolean; bAtGamePoint: boolean; isClutch: boolean } {
+  const { prevA, prevB, server, targetScore, winByTwo, scoringMode } = params;
+  const clutchThreshold = Math.max(1, targetScore - 3);
+  const aAtGamePoint =
+    prevA >= targetScore - 1 &&
+    (!winByTwo || prevA - prevB >= 1) &&
+    (scoringMode === 'rally' || server === 'A');
+  const bAtGamePoint =
+    prevB >= targetScore - 1 &&
+    (!winByTwo || prevB - prevA >= 1) &&
+    (scoringMode === 'rally' || server === 'B');
+  const isCloseLate =
+    Math.max(prevA, prevB) >= clutchThreshold && Math.abs(prevA - prevB) <= 2;
+  const isDeuce = prevA >= targetScore - 1 && prevB >= targetScore - 1;
+
+  return {
+    aAtGamePoint,
+    bAtGamePoint,
+    isClutch: isCloseLate || isDeuce || aAtGamePoint || bAtGamePoint,
+  };
+}
+
 function emptyTeamAnalytics(): TeamMatchAnalytics {
   return {
     ralliesWon: 0,
@@ -574,7 +699,6 @@ export function computeMatchAnalytics(
   let maxDeficitA = 0;
   let maxDeficitB = 0;
 
-  const clutchThreshold = Math.max(1, match.target_score - 3);
   let clutchRallies = 0;
   let clutchWinsA = 0;
   let clutchWinsB = 0;
@@ -648,15 +772,15 @@ export function computeMatchAnalytics(
       }
     }
 
-    // Game point faced / saved (using pre-rally score)
-    const aAtGamePoint =
-      prevA >= match.target_score - 1 &&
-      (!match.win_by_two || prevA - prevB >= 1) &&
-      (match.scoring_mode === 'rally' || server === 'A');
-    const bAtGamePoint =
-      prevB >= match.target_score - 1 &&
-      (!match.win_by_two || prevB - prevA >= 1) &&
-      (match.scoring_mode === 'rally' || server === 'B');
+    // Game point & clutch rally tracking (using pre-rally score)
+    const { aAtGamePoint, bAtGamePoint, isClutch } = getPressureState({
+      prevA,
+      prevB,
+      server,
+      targetScore: match.target_score,
+      winByTwo: match.win_by_two,
+      scoringMode: match.scoring_mode,
+    });
 
     if (aAtGamePoint) {
       teamB.gamePointsFaced++;
@@ -667,8 +791,7 @@ export function computeMatchAnalytics(
       if (winner === 'A') teamA.gamePointsSaved++;
     }
 
-    // Clutch rallies (both teams near target)
-    if (prevA >= clutchThreshold && prevB >= clutchThreshold) {
+    if (isClutch) {
       clutchRallies++;
       if (winner === 'A') clutchWinsA++;
       else clutchWinsB++;
@@ -880,6 +1003,11 @@ export interface PlayerSkillProfile {
   clutchRallies: number;
   clutchWins: number;
   clutchWinPct: number | null;
+  clutchDelta: number | null;
+  gamePointsFaced: number;
+  gamePointsSaved: number;
+  gamePointsOwned: number;
+  gamePointsConverted: number;
   tagCounts: Partial<Record<RallyOutcomeTag, number>>;
 }
 
@@ -912,6 +1040,11 @@ export function computePlayerSkillProfiles(
       clutchRallies: 0,
       clutchWins: 0,
       clutchWinPct: null,
+      clutchDelta: null,
+      gamePointsFaced: 0,
+      gamePointsSaved: 0,
+      gamePointsOwned: 0,
+      gamePointsConverted: 0,
       tagCounts: {},
     });
   }
@@ -938,7 +1071,6 @@ export function computePlayerSkillProfiles(
       teamB: { right: bRight, left: bLeft },
     };
 
-    const clutchThreshold = Math.max(1, match.target_score - 3);
     let prevA = 0;
     let prevB = 0;
     let lastServingPlayerId: string | null = null;
@@ -976,18 +1108,52 @@ export function computePlayerSkillProfiles(
 
       const winners = r.rally_winner === 'A' ? teamAIds : teamBIds;
       const losers = r.rally_winner === 'A' ? teamBIds : teamAIds;
-      const isClutch = prevA >= clutchThreshold && prevB >= clutchThreshold;
+      const { aAtGamePoint, bAtGamePoint, isClutch } = getPressureState({
+        prevA,
+        prevB,
+        server: serverTeam,
+        targetScore: match.target_score,
+        winByTwo: match.win_by_two,
+        scoringMode: match.scoring_mode,
+      });
 
-      // Team-wide rally & clutch stats for all participants
-      for (const pid of [...teamAIds, ...teamBIds]) {
+      // Team-wide rally, clutch & game-point stats for all participants
+      for (const pid of teamAIds) {
         const prof = profiles.get(pid);
         if (!prof) continue;
-        const won = winners.includes(pid);
+        const won = r.rally_winner === 'A';
         prof.ralliesPlayed++;
         if (won) prof.ralliesWon++;
         if (isClutch) {
           prof.clutchRallies++;
           if (won) prof.clutchWins++;
+        }
+        if (bAtGamePoint) {
+          prof.gamePointsFaced++;
+          if (won) prof.gamePointsSaved++;
+        }
+        if (aAtGamePoint) {
+          prof.gamePointsOwned++;
+          if (won) prof.gamePointsConverted++;
+        }
+      }
+      for (const pid of teamBIds) {
+        const prof = profiles.get(pid);
+        if (!prof) continue;
+        const won = r.rally_winner === 'B';
+        prof.ralliesPlayed++;
+        if (won) prof.ralliesWon++;
+        if (isClutch) {
+          prof.clutchRallies++;
+          if (won) prof.clutchWins++;
+        }
+        if (aAtGamePoint) {
+          prof.gamePointsFaced++;
+          if (won) prof.gamePointsSaved++;
+        }
+        if (bAtGamePoint) {
+          prof.gamePointsOwned++;
+          if (won) prof.gamePointsConverted++;
         }
       }
 
@@ -1091,6 +1257,10 @@ export function computePlayerSkillProfiles(
         : null;
     prof.clutchWinPct =
       prof.clutchRallies > 0 ? Math.round((prof.clutchWins / prof.clutchRallies) * 100) : null;
+    prof.clutchDelta =
+      prof.clutchWinPct !== null && prof.rallyWinPct !== null
+        ? prof.clutchWinPct - prof.rallyWinPct
+        : null;
   }
 
   return profiles;
@@ -1160,7 +1330,12 @@ export function computePlayerAttributes(
     if (profile.receiveRallies >= 30 && (profile.receiveWinPct ?? 0) >= 55) {
       badges.push({ id: 'return_wall', en: 'Return Wall', ja: 'レシーブの壁' });
     }
-    if (profile.clutchRallies >= 15 && (profile.clutchWinPct ?? 0) >= 60) {
+    const clutchPct = profile.clutchWinPct ?? 0;
+    const clutchDelta = profile.clutchDelta ?? 0;
+    if (
+      profile.clutchRallies >= 15 &&
+      ((clutchPct >= 60 && clutchDelta >= -3) || (clutchPct >= 55 && clutchDelta >= 5))
+    ) {
       badges.push({ id: 'clutch', en: 'Clutch', ja: 'クラッチ' });
     }
     if (
@@ -1265,7 +1440,8 @@ export function computePlayerSituationalSplits(
   matches: Match[],
   sessions: Session[]
 ): Map<string, PlayerSituationalSplits> {
-  const { ratings } = computeDuprRatings(players, matches);
+  const { ratings: doublesRatings } = computeDuprRatings(players, matches, 'doubles');
+  const { ratings: singlesRatings } = computeDuprRatings(players, matches, 'singles');
   const playerSkillMap = new Map(players.map((p) => [p.id, p.skill_rating]));
   const sessionMap = new Map(sessions.map((s) => [s.id, s]));
 
@@ -1294,9 +1470,10 @@ export function computePlayerSituationalSplits(
     const teamAIds = m.participants.filter((p) => p.team === 'A').map((p) => p.player_id);
     const teamBIds = m.participants.filter((p) => p.team === 'B').map((p) => p.player_id);
 
+    const activeRatings = m.game_type === 'singles' ? singlesRatings : doublesRatings;
     const avgRating = (ids: string[]): number | null => {
       const vals = ids
-        .map((id) => playerSkillMap.get(id) ?? ratings.get(id)?.rating ?? null)
+        .map((id) => playerSkillMap.get(id) ?? activeRatings.get(id)?.rating ?? null)
         .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
       if (vals.length === 0) return null;
       return vals.reduce((a, b) => a + b, 0) / vals.length;

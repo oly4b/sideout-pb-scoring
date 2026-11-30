@@ -140,6 +140,8 @@ export const api = {
     scoring_mode: ScoringMode;
     target_score: TargetScore;
     win_by_two: boolean;
+    point_cap?: number | null;
+    best_of?: 1 | 3;
     team_a_name: string;
     team_b_name: string;
     initial_serving_team?: TeamId;

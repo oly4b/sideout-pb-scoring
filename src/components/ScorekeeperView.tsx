@@ -32,6 +32,7 @@ import {
   RALLY_OUTCOME_TAGS,
   recordRally,
   redoLastRally,
+  startNextBo3Game,
   swapServerManually,
   swapTeamBoxesManually,
   tagRallyOutcome,
@@ -127,17 +128,21 @@ export function ScorekeeperView({
 }: ScorekeeperViewProps) {
   const t = copy[lang].scorekeeper;
   const playerMap = useMemo(() => new Map(players.map((p) => [p.id, p])), [players]);
-  const liveRatings = useMemo(
-    () => computeDuprRatings(players, matches).ratings,
-    [players, matches]
-  );
-  const displayPlayerRating = (p: Player) =>
-    formatRating(liveRatings.get(p.id)?.rating ?? p.skill_rating);
-
   const [gameType, setGameType] = useState<GameType>('doubles');
-  const [scoringMode, setScoringMode] = useState<ScoringMode>('side_out');
+  const liveRatings = useMemo(
+    () => computeDuprRatings(players, matches, gameType).ratings,
+    [players, matches, gameType]
+  );
+  const displayPlayerRating = (p: Player) => {
+    const r = liveRatings.get(p.id);
+    return `${formatRating(r?.rating ?? null)} ${r?.wins ?? 0}-${r?.losses ?? 0}`;
+  };
+
+  const scoringMode: ScoringMode = 'side_out';
   const [targetScore, setTargetScore] = useState<TargetScore>(11);
-  const [winByTwo, setWinByTwo] = useState(true);
+  const [matchBestOf, setMatchBestOf] = useState<1 | 3>(1);
+  const [hardCap15, setHardCap15] = useState(false);
+  const winByTwo = targetScore === 11;
   const [autoSwitchEnds, setAutoSwitchEnds] = useState(false);
   const [teamA1, setTeamA1] = useState<string>(players[0]?.id ?? '');
   const [teamA2, setTeamA2] = useState<string>(players[1]?.id ?? '');
@@ -382,10 +387,11 @@ export function ScorekeeperView({
           const payload = pendingSaveRef.current;
           pendingSaveRef.current = null;
           const isDone = payload.next.winnerTeam !== null;
+          const isBo3Done = isDone && (payload.next.bestOf ?? 1) === 3;
           const updated = await api.updateMatch(payload.match.id, {
             status: isDone ? 'completed' : 'in_progress',
-            team_a_score: payload.next.teamAScore,
-            team_b_score: payload.next.teamBScore,
+            team_a_score: isBo3Done ? (payload.next.gamesWonA ?? 0) : payload.next.teamAScore,
+            team_b_score: isBo3Done ? (payload.next.gamesWonB ?? 0) : payload.next.teamBScore,
             winner_team: payload.next.winnerTeam,
             completed_at: isDone ? new Date().toISOString() : null,
             duration_seconds: payload.durationSeconds,
@@ -487,6 +493,20 @@ export function ScorekeeperView({
     setLiveState(next);
     closeTagPrompt();
     persistMatchState(activeMatch, next, next.winnerTeam !== null);
+  };
+
+  const handleNextBo3Game = () => {
+    if (!activeMatch || !liveState || !liveState.awaitingNextGame || spectatorMode) return;
+    closeTagPrompt();
+    const teamAParts = activeMatch.participants.filter((p) => p.team === 'A');
+    const teamBParts = activeMatch.participants.filter((p) => p.team === 'B');
+    const next = startNextBo3Game(
+      liveState,
+      [teamAParts[0]?.player_id ?? null, teamAParts[1]?.player_id ?? null],
+      [teamBParts[0]?.player_id ?? null, teamBParts[1]?.player_id ?? null]
+    );
+    setLiveState(next);
+    persistMatchState(activeMatch, next, false);
   };
 
   const handleSelectTagOption = (tag: RallyOutcomeTag) => {
@@ -656,6 +676,8 @@ export function ScorekeeperView({
         scoring_mode: scoringMode,
         target_score: targetScore,
         win_by_two: winByTwo,
+        point_cap: targetScore === 11 && hardCap15 ? 15 : null,
+        best_of: matchBestOf,
         team_a_name: teamAName,
         team_b_name: teamBName,
         participants,
@@ -914,34 +936,36 @@ export function ScorekeeperView({
           >
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'flex-end' }}>
               <div className="field-group">
-                <span className="field-label">{t.scoringFormat}</span>
+                <span className="field-label">{lang === 'ja' ? 'ベストオブ' : 'Best of'}</span>
                 <div className="segmented">
-                  <button
-                    type="button"
-                    className={`segmented-btn ${scoringMode === 'side_out' ? 'active' : ''}`}
-                    onClick={() => setScoringMode('side_out')}
-                  >
-                    {t.sideOut}
-                  </button>
-                  <button
-                    type="button"
-                    className={`segmented-btn ${scoringMode === 'rally' ? 'active' : ''}`}
-                    onClick={() => setScoringMode('rally')}
-                  >
-                    {t.rally}
-                  </button>
+                  {([1, 3] as const).map((bo) => (
+                    <button
+                      key={bo}
+                      type="button"
+                      className={`segmented-btn ${matchBestOf === bo ? 'active' : ''}`}
+                      onClick={() => setMatchBestOf(bo)}
+                    >
+                      {bo}
+                    </button>
+                  ))}
                 </div>
               </div>
 
               <div className="field-group">
                 <span className="field-label">{t.playTo}</span>
                 <div className="segmented">
-                  {([11, 15, 21] as TargetScore[]).map((pts) => (
+                  {([5, 11] as TargetScore[]).map((pts) => (
                     <button
                       key={pts}
                       type="button"
                       className={`segmented-btn ${targetScore === pts ? 'active' : ''}`}
-                      onClick={() => setTargetScore(pts)}
+                      onClick={() => {
+                        setTargetScore(pts);
+                        if (pts === 5) {
+                          setAutoSwitchEnds(false);
+                          setHardCap15(false);
+                        }
+                      }}
                     >
                       {pts}
                     </button>
@@ -952,45 +976,62 @@ export function ScorekeeperView({
               <div className="field-group">
                 <span className="field-label">{lang === 'ja' ? 'オプション' : 'Options'}</span>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={winByTwo}
-                    className={`btn btn-sm ${winByTwo ? 'btn-lime' : 'btn-secondary'}`}
-                    style={{ borderRadius: 999, minHeight: 36 }}
-                    onClick={() => setWinByTwo((v) => !v)}
-                  >
-                    <span
-                      style={{
-                        width: 8,
-                        height: 8,
-                        borderRadius: '999px',
-                        background: winByTwo ? '#0f172a' : 'var(--ink-muted)',
-                        opacity: winByTwo ? 0.85 : 0.45,
-                      }}
-                    />
-                    {t.winByTwo}
-                  </button>
+                  <span className="tag" style={{ minHeight: 36, padding: '0 12px', fontSize: '0.78rem' }}>
+                    {targetScore === 5
+                      ? lang === 'ja'
+                        ? '5点先取'
+                        : 'First to 5'
+                      : lang === 'ja'
+                        ? '2点差勝利'
+                        : 'Win by 2'}
+                  </span>
 
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={autoSwitchEnds}
-                    className={`btn btn-sm ${autoSwitchEnds ? 'btn-lime' : 'btn-secondary'}`}
-                    style={{ borderRadius: 999, minHeight: 36 }}
-                    onClick={() => setAutoSwitchEnds((v) => !v)}
-                  >
-                    <span
+                  {targetScore === 11 && (
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={hardCap15}
+                      className={`btn btn-sm ${hardCap15 ? 'btn-lime' : 'btn-secondary'}`}
+                      style={{ borderRadius: 999, minHeight: 36 }}
+                      onClick={() => setHardCap15((v) => !v)}
+                    >
+                      <span
+                        style={{
+                          width: 8,
+                          height: 8,
+                          borderRadius: '999px',
+                          background: hardCap15 ? '#0f172a' : 'var(--ink-muted)',
+                          opacity: hardCap15 ? 0.85 : 0.45,
+                        }}
+                      />
+                      {lang === 'ja' ? '15点上限' : 'Cap 15'}
+                    </button>
+                  )}
+
+                  {matchBestOf !== 3 && targetScore !== 5 && (
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={autoSwitchEnds}
+                      className={`btn btn-sm ${autoSwitchEnds ? 'btn-lime' : 'btn-secondary'}`}
                       style={{
-                        width: 8,
-                        height: 8,
-                        borderRadius: '999px',
-                        background: autoSwitchEnds ? '#0f172a' : 'var(--ink-muted)',
-                        opacity: autoSwitchEnds ? 0.85 : 0.45,
+                        borderRadius: 999,
+                        minHeight: 36,
                       }}
-                    />
-                    {t.autoSwitchEnds} ({Math.ceil(targetScore / 2)})
-                  </button>
+                      onClick={() => setAutoSwitchEnds((v) => !v)}
+                    >
+                      <span
+                        style={{
+                          width: 8,
+                          height: 8,
+                          borderRadius: '999px',
+                          background: autoSwitchEnds ? '#0f172a' : 'var(--ink-muted)',
+                          opacity: autoSwitchEnds ? 0.85 : 0.45,
+                        }}
+                      />
+                      {`${t.autoSwitchEnds} (${Math.ceil(targetScore / 2)})`}
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -1176,7 +1217,11 @@ export function ScorekeeperView({
           )}
           <span className="tag">
             {liveState.scoringMode === 'side_out' ? 'Side-Out' : 'Rally'} · {liveState.targetScore}
-            {liveState.winByTwo ? ' (Win by 2)' : ''}
+            {liveState.winByTwo
+              ? liveState.pointCap
+                ? ` (Win by 2 · Cap ${liveState.pointCap})`
+                : ' (Win by 2)'
+              : ''}
           </span>
           <span className="tag" style={{ fontFamily: 'var(--font-mono)' }}>
             {formatDuration(elapsedSeconds)}
@@ -1293,7 +1338,7 @@ export function ScorekeeperView({
             ),
             left: playerDisplay(liveState.positions.teamB.left, 'B2'),
           }}
-          autoSwitchEnds={autoSwitchEnds}
+          autoSwitchEnds={activeMatch.target_score !== 5 && autoSwitchEnds}
           onToggleAutoSwitchEnds={() => setAutoSwitchEnds((v) => !v)}
           saving={saving}
           onRally={handleRally}
@@ -1302,6 +1347,7 @@ export function ScorekeeperView({
           onSwapServer={handleSwapServer}
           onSwapBoxes={handleSwapBoxes}
           onFinishEarly={handleFinishEarly}
+          onNextGame={handleNextBo3Game}
           onRematch={handleRematch}
           onBack={() => {
             if (activeMatch.session_id && onBackToSession) {
