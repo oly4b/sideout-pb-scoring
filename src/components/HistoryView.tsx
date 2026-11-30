@@ -252,7 +252,7 @@ export function HistoryView({
           </span>
         </div>
 
-        <div className="section-subbar" style={{ gap: 10 }}>
+        <div className="section-subbar" style={{ justifyContent: 'flex-start', flexWrap: 'wrap', gap: 10 }}>
           <select
             className="select"
             style={{ width: 'auto', minWidth: 165 }}
