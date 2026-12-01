@@ -190,7 +190,8 @@ export function computeRallyCadence(
     const explicitDelay =
       Boolean(cur.delay_flag) ||
       cur.cadence_note === 'ball_retrieval' ||
-      cur.cadence_note === 'timeout';
+      cur.cadence_note === 'timeout' ||
+      cur.cadence_note === 'game_paused';
 
     if (typeof cur.rally_duration_ms === 'number' && cur.rally_duration_ms > 0) {
       intervals.push({ sec: cur.rally_duration_ms / 1000, explicitDelay });

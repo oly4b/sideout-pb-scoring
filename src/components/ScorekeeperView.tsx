@@ -9,11 +9,13 @@ import {
   Maximize2,
   Minimize2,
   Monitor,
+  Pause,
   Pencil,
   Play,
   Redo2,
   RefreshCw,
   RotateCcw,
+  Timer,
   Undo2,
   Volume2,
   VolumeX,
@@ -23,19 +25,23 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildMatchParticipants,
   computeMomentum,
+  finishActiveInterruption,
   formatScoreCallout,
   getActiveServerPlayerId,
   getActiveServerSide,
   getMatchRalliesWithTags,
+  getMaxTimeoutsPerTeam,
   getOutcomeTagLabel,
   isGamePoint,
   RALLY_OUTCOME_TAGS,
   recordRally,
   redoLastRally,
+  startMatchInterruption,
   startNextBo3Game,
   swapServerManually,
   swapTeamBoxesManually,
   tagRallyOutcome,
+  undoActiveInterruption,
   undoLastRally,
 } from '../../shared/pickleballEngine';
 import { computeDuprRatings, formatRating } from '../../shared/ratingEngine';
@@ -55,6 +61,7 @@ import { ScoreProgressionChart } from './history/ScoreProgressionChart';
 import { MatchAnalyticsPanel } from './MatchAnalyticsPanel';
 import { playRallySound, playUndoSound } from '../lib/soundEffects';
 import { SideoutMatchStage } from './match/SideoutMatchStage';
+import { TimeoutRadialClock, type ActiveTimeoutState } from './match/TimeoutRadialClock';
 
 interface ScorekeeperViewProps {
   lang: Lang;
@@ -119,6 +126,9 @@ export function ScorekeeperView({
   const [detailedStats, setDetailedStats] = useState(true);
   const [pendingTagSeq, setPendingTagSeq] = useState<number | null>(null);
   const [pendingTagChoice, setPendingTagChoice] = useState<RallyOutcomeTag | null>(null);
+  const [timeoutSelectorOpen, setTimeoutSelectorOpen] = useState(false);
+  const [confirmFinishOpen, setConfirmFinishOpen] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const {
     liveState,
     setLiveState,
@@ -210,9 +220,129 @@ export function ScorekeeperView({
     return () => window.clearTimeout(timer);
   }, [activeMatch?.id, isLiveReady, isMatchEnded, viewMode]);
 
-  const handleRally = (winner: TeamId) => {
+  useEffect(() => {
+    setTimeoutSelectorOpen(false);
+    setConfirmFinishOpen(false);
+  }, [activeMatch?.id]);
+
+  const activeIntr = liveState?.activeInterruption ?? null;
+  const isGamePaused = activeIntr?.type === 'game_paused';
+  const timeoutsUsed = liveState?.timeoutsUsed ?? { A: 0, B: 0 };
+
+  useEffect(() => {
+    if (!activeIntr || activeIntr.type !== 'timeout') return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [activeIntr?.id, activeIntr?.type]);
+
+  const activeTimeout: ActiveTimeoutState | null = useMemo(() => {
+    if (!activeIntr || activeIntr.type !== 'timeout' || !activeIntr.team) return null;
+    const totalSec = activeIntr.total_sec ?? 60;
+    const startedMs = Date.parse(activeIntr.started_at);
+    const elapsedSec = Number.isFinite(startedMs)
+      ? Math.max(0, Math.floor((nowMs - startedMs) / 1000))
+      : 0;
+    return {
+      team: activeIntr.team,
+      totalSec,
+      remainingSec: Math.max(0, totalSec - elapsedSec),
+    };
+  }, [activeIntr, nowMs]);
+
+  useEffect(() => {
+    if (
+      !activeMatch ||
+      !liveState ||
+      spectatorMode ||
+      !activeTimeout ||
+      activeTimeout.remainingSec > 0
+    ) {
+      return;
+    }
+    const next = finishActiveInterruption(liveState, 'expired');
+    if (next !== liveState) {
+      setLiveState(next);
+      persistMatchState(activeMatch, next, false);
+    }
+  }, [activeMatch, liveState, spectatorMode, activeTimeout?.remainingSec]);
+
+  const maxTimeoutsPerTeam = getMaxTimeoutsPerTeam(liveState?.targetScore ?? 11);
+  const timeoutsRemaining = {
+    A: Math.max(0, maxTimeoutsPerTeam - timeoutsUsed.A),
+    B: Math.max(0, maxTimeoutsPerTeam - timeoutsUsed.B),
+  };
+
+  const handleToggleGamePause = () => {
     if (!activeMatch || !liveState || liveState.winnerTeam || spectatorMode) return;
+    if (isGamePaused) {
+      const next = finishActiveInterruption(liveState, 'resumed');
+      setLiveState(next);
+      persistMatchState(activeMatch, next, false);
+      return;
+    }
+    if (activeIntr) return;
+    setTimeoutSelectorOpen(false);
+    setConfirmFinishOpen(false);
+    const next = startMatchInterruption(liveState, { type: 'game_paused' });
+    setLiveState(next);
+    persistMatchState(activeMatch, next, false);
+  };
+
+  const handleStartTimeout = (team: TeamId) => {
+    if (!activeMatch || !liveState || spectatorMode) return;
+    const next = startMatchInterruption(liveState, { type: 'timeout', team, totalSec: 60 });
+    if (next === liveState) return;
+    setNowMs(Date.now());
+    setTimeoutSelectorOpen(false);
+    setLiveState(next);
+    persistMatchState(activeMatch, next, false);
+  };
+
+  const handleEndTimeout = () => {
+    if (!activeMatch || !liveState || spectatorMode) return;
+    const next = finishActiveInterruption(liveState, 'ended');
+    if (next === liveState) return;
+    setLiveState(next);
+    persistMatchState(activeMatch, next, false);
+  };
+
+  const handleUndoTimeout = () => {
+    if (!activeMatch || !liveState || spectatorMode || !activeTimeout) return;
+    const next = undoActiveInterruption(liveState);
+    if (next === liveState) return;
+    setLiveState(next);
+    if (soundEnabled) {
+      void playUndoSound();
+    }
+    persistMatchState(activeMatch, next, false);
+  };
+
+  const exitLiveMatch = () => {
+    if (!activeMatch) {
+      onSelectMatch(null);
+      return;
+    }
+    if (activeMatch.session_id && onBackToSession) {
+      onBackToSession(activeMatch.session_id);
+    } else {
+      onSelectMatch(null);
+    }
+  };
+
+  const handleConfirmFinishEarly = () => {
+    setConfirmFinishOpen(false);
+    void finishMatchEarly();
+    exitLiveMatch();
+  };
+
+  const handleRally = (winner: TeamId) => {
+    if (!activeMatch || !liveState || liveState.winnerTeam || activeTimeout || isGamePaused || spectatorMode) return;
     markScorekeeperForMatch(activeMatch.id, true);
+    if (timeoutSelectorOpen) setTimeoutSelectorOpen(false);
+    if (confirmFinishOpen) setConfirmFinishOpen(false);
     const next = recordRally(liveState, winner, activeMatch.id);
     setLiveState(next);
     if (soundEnabled) {
@@ -259,6 +389,7 @@ export function ScorekeeperView({
   const handleNextBo3Game = () => {
     if (!activeMatch || !liveState || !liveState.awaitingNextGame || spectatorMode) return;
     closeTagPrompt();
+    setTimeoutSelectorOpen(false);
     const teamAParts = activeMatch.participants.filter((p) => p.team === 'A');
     const teamBParts = activeMatch.participants.filter((p) => p.team === 'B');
     const next = startNextBo3Game(
@@ -287,7 +418,12 @@ export function ScorekeeperView({
   };
 
   const handleUndo = () => {
-    if (!activeMatch || !liveState || liveState.rallies.length === 0 || spectatorMode) return;
+    if (!activeMatch || !liveState || spectatorMode) return;
+    if (activeTimeout) {
+      handleUndoTimeout();
+      return;
+    }
+    if (liveState.rallies.length === 0) return;
     closeTagPrompt();
     const teamAParts = activeMatch.participants.filter((p) => p.team === 'A');
     const teamBParts = activeMatch.participants.filter((p) => p.team === 'B');
@@ -1057,16 +1193,18 @@ export function ScorekeeperView({
           onRedo={handleRedo}
           onSwapServer={handleSwapServer}
           onSwapBoxes={handleSwapBoxes}
-          onFinishEarly={finishMatchEarly}
+          onFinishEarly={handleConfirmFinishEarly}
           onNextGame={handleNextBo3Game}
           onRematch={handleRematch}
-          onBack={() => {
-            if (activeMatch.session_id && onBackToSession) {
-              onBackToSession(activeMatch.session_id);
-            } else {
-              onSelectMatch(null);
-            }
-          }}
+          activeTimeout={activeTimeout}
+          timeoutsUsed={timeoutsUsed}
+          maxTimeoutsPerTeam={maxTimeoutsPerTeam}
+          onStartTimeout={handleStartTimeout}
+          onUndoTimeout={handleUndoTimeout}
+          onEndTimeout={handleEndTimeout}
+          isGamePaused={isGamePaused}
+          onToggleGamePause={handleToggleGamePause}
+          onBack={exitLiveMatch}
         />
       ) : (
         <div ref={fullscreenBoardRef} className="fs-board-shell">
@@ -1091,7 +1229,7 @@ export function ScorekeeperView({
                 id="btn-undo-rally"
                 className="btn btn-secondary btn-icon"
                 onClick={handleUndo}
-                disabled={liveState.rallies.length === 0 || spectatorMode}
+                disabled={(liveState.rallies.length === 0 && !activeTimeout) || spectatorMode}
                 aria-label={t.undo}
                 title={t.undo}
               >
@@ -1115,6 +1253,75 @@ export function ScorekeeperView({
               >
                 <RotateCcw size={14} /> {t.fixServer}
               </button>
+              {!liveState.winnerTeam && !spectatorMode && (
+                <div className="timeout-selector-anchor">
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${activeTimeout || timeoutSelectorOpen ? 'btn-lime' : 'btn-secondary'}`}
+                    onClick={() => {
+                      if (activeTimeout) return;
+                      setTimeoutSelectorOpen((v) => !v);
+                    }}
+                    disabled={
+                      Boolean(activeTimeout) ||
+                      isGamePaused ||
+                      Boolean(liveState.awaitingNextGame) ||
+                      (timeoutsRemaining.A === 0 && timeoutsRemaining.B === 0)
+                    }
+                  >
+                    <Timer size={14} /> {lang === 'ja' ? 'タイムアウト' : 'Timeout'}
+                  </button>
+                  {timeoutSelectorOpen && !activeTimeout && (
+                    <div className="timeout-initiator-popover">
+                      <span className="timeout-initiator-title">
+                        {lang === 'ja' ? 'どちらのタイムアウト？' : 'Who called timeout?'}
+                      </span>
+                      <div className="timeout-initiator-choices">
+                        <button
+                          type="button"
+                          className="timeout-initiator-btn is-team-a"
+                          disabled={timeoutsRemaining.A === 0}
+                          onClick={() => handleStartTimeout('A')}
+                        >
+                          <span>{activeMatch.team_a_name}</span>
+                          <span className="timeout-used-badge">
+                            {timeoutsRemaining.A}/{maxTimeoutsPerTeam}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="timeout-initiator-btn is-team-b"
+                          disabled={timeoutsRemaining.B === 0}
+                          onClick={() => handleStartTimeout('B')}
+                        >
+                          <span>{activeMatch.team_b_name}</span>
+                          <span className="timeout-used-badge">
+                            {timeoutsRemaining.B}/{maxTimeoutsPerTeam}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+              {!liveState.winnerTeam && !spectatorMode && (
+                <button
+                  type="button"
+                  className={`btn btn-sm ${isGamePaused ? 'btn-lime' : 'btn-secondary'}`}
+                  onClick={handleToggleGamePause}
+                  disabled={Boolean(liveState.awaitingNextGame)}
+                  title={lang === 'ja' ? '緊急中断 / 再開' : 'Emergency pause / resume'}
+                >
+                  {isGamePaused ? <Play size={14} /> : <Pause size={14} />}{' '}
+                  {isGamePaused
+                    ? lang === 'ja'
+                      ? '再開'
+                      : 'Resume'
+                    : lang === 'ja'
+                      ? '中断'
+                      : 'Pause'}
+                </button>
+              )}
             </div>
 
             <div className="fs-board-callout-wrap">
@@ -1158,14 +1365,39 @@ export function ScorekeeperView({
                 </button>
               ) : (
                 !spectatorMode && (
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={finishMatchEarly}
-                    disabled={saving}
-                  >
-                    <CheckCircle2 size={14} /> {lang === 'ja' ? '終了' : 'Finish'}
-                  </button>
+                  <div className="timeout-selector-anchor">
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${confirmFinishOpen ? 'btn-lime' : 'btn-primary'}`}
+                      onClick={() => setConfirmFinishOpen((v) => !v)}
+                      disabled={saving}
+                    >
+                      <CheckCircle2 size={14} /> {lang === 'ja' ? '終了' : 'Finish'}
+                    </button>
+                    {confirmFinishOpen && (
+                      <div className="timeout-initiator-popover">
+                        <span className="timeout-initiator-title">
+                          {lang === 'ja' ? '試合を終了して保存しますか？' : 'Finish & exit match?'}
+                        </span>
+                        <div className="timeout-initiator-choices">
+                          <button
+                            type="button"
+                            className="timeout-initiator-btn is-confirm-finish"
+                            onClick={handleConfirmFinishEarly}
+                          >
+                            <span>{lang === 'ja' ? '終了する' : 'Finish'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="timeout-initiator-btn is-cancel"
+                            onClick={() => setConfirmFinishOpen(false)}
+                          >
+                            <span>{lang === 'ja' ? 'キャンセル' : 'Cancel'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 )
               )}
               <button
@@ -1596,7 +1828,17 @@ export function ScorekeeperView({
               );
             })()
           ) : (
-            <div className="fs-board-grid">
+            <div className="fs-board-grid" style={{ position: 'relative' }}>
+              {isGamePaused && (
+                <div className="game-paused-overlay" role="dialog" aria-label={lang === 'ja' ? '試合中断中' : 'Game Paused'}>
+                  <div className="game-paused-card">
+                    <Pause size={28} />
+                    <div className="game-paused-title">
+                      {lang === 'ja' ? '試合中断中' : 'Game Paused'}
+                    </div>
+                  </div>
+                </div>
+              )}
               <button
                 type="button"
                 id="btn-rally-team-a"
@@ -1604,11 +1846,21 @@ export function ScorekeeperView({
                   liveState.winnerTeam === 'A' || (liveState.servingTeam === 'A' && !liveState.winnerTeam)
                     ? 'is-serving-a'
                     : ''
-                } ${gamePointTeam === 'A' && !liveState.winnerTeam ? 'has-gp' : ''}`}
+                } ${gamePointTeam === 'A' && !liveState.winnerTeam ? 'has-gp' : ''} ${
+                  activeTimeout
+                    ? activeTimeout.team === 'A'
+                      ? 'is-timeout-active'
+                      : 'is-timeout-muted'
+                    : ''
+                }`}
                 style={{
-                  opacity: liveState.winnerTeam && liveState.winnerTeam !== 'A' ? 0.45 : 1,
+                  opacity: liveState.winnerTeam && liveState.winnerTeam !== 'A' ? 0.45 : undefined,
                 }}
-                onClick={() => handleRally('A')}
+                aria-disabled={Boolean(liveState.winnerTeam || activeTimeout || spectatorMode)}
+                onClick={() => {
+                  if (activeTimeout) return;
+                  handleRally('A');
+                }}
                 disabled={Boolean(liveState.winnerTeam) || spectatorMode}
               >
                 {gamePointTeam === 'A' && !liveState.winnerTeam && (
@@ -1619,9 +1871,19 @@ export function ScorekeeperView({
                 <span className="fs-board-team-name" style={{ color: 'var(--team-a)' }}>
                   {activeMatch.team_a_name}
                 </span>
-                <span className="fs-board-score" style={{ color: 'var(--team-a)' }}>
-                  {liveState.teamAScore}
-                </span>
+                {activeTimeout?.team === 'A' ? (
+                  <TimeoutRadialClock
+                    timeout={activeTimeout}
+                    lang={lang}
+                    variant="tile"
+                    onUndo={handleUndoTimeout}
+                    onEnd={handleEndTimeout}
+                  />
+                ) : (
+                  <span className="fs-board-score" style={{ color: 'var(--team-a)' }}>
+                    {liveState.teamAScore}
+                  </span>
+                )}
                 {liveState.servingTeam === 'A' && !liveState.winnerTeam ? (
                   <span className="fs-board-status-pill is-active">
                     {t.serving} · {playerDisplay(serverPlayerId, 'Server')}
@@ -1655,11 +1917,21 @@ export function ScorekeeperView({
                   liveState.winnerTeam === 'B' || (liveState.servingTeam === 'B' && !liveState.winnerTeam)
                     ? 'is-serving-b'
                     : ''
-                } ${gamePointTeam === 'B' && !liveState.winnerTeam ? 'has-gp' : ''}`}
+                } ${gamePointTeam === 'B' && !liveState.winnerTeam ? 'has-gp' : ''} ${
+                  activeTimeout
+                    ? activeTimeout.team === 'B'
+                      ? 'is-timeout-active'
+                      : 'is-timeout-muted'
+                    : ''
+                }`}
                 style={{
-                  opacity: liveState.winnerTeam && liveState.winnerTeam !== 'B' ? 0.45 : 1,
+                  opacity: liveState.winnerTeam && liveState.winnerTeam !== 'B' ? 0.45 : undefined,
                 }}
-                onClick={() => handleRally('B')}
+                aria-disabled={Boolean(liveState.winnerTeam || activeTimeout || spectatorMode)}
+                onClick={() => {
+                  if (activeTimeout) return;
+                  handleRally('B');
+                }}
                 disabled={Boolean(liveState.winnerTeam) || spectatorMode}
               >
                 {gamePointTeam === 'B' && !liveState.winnerTeam && (
@@ -1670,9 +1942,19 @@ export function ScorekeeperView({
                 <span className="fs-board-team-name" style={{ color: 'var(--team-b)' }}>
                   {activeMatch.team_b_name}
                 </span>
-                <span className="fs-board-score" style={{ color: 'var(--team-b)' }}>
-                  {liveState.teamBScore}
-                </span>
+                {activeTimeout?.team === 'B' ? (
+                  <TimeoutRadialClock
+                    timeout={activeTimeout}
+                    lang={lang}
+                    variant="tile"
+                    onUndo={handleUndoTimeout}
+                    onEnd={handleEndTimeout}
+                  />
+                ) : (
+                  <span className="fs-board-score" style={{ color: 'var(--team-b)' }}>
+                    {liveState.teamBScore}
+                  </span>
+                )}
                 {liveState.servingTeam === 'B' && !liveState.winnerTeam ? (
                   <span className="fs-board-status-pill is-active">
                     {t.serving} · {playerDisplay(serverPlayerId, 'Server')}

@@ -1953,6 +1953,7 @@ button {
 }
 
 .sideout-score-card {
+  position: relative;
   border: none;
   border-radius: 18px;
   padding: 12px 10px 10px;
@@ -2919,4 +2920,356 @@ button {
     padding-top: 6px;
     gap: 6px;
   }
+}
+
+/* ── Timeout Initiator Selector & Radial Progress Clock ───────────────────── */
+.timeout-selector-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.timeout-initiator-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  min-width: 210px;
+  padding: 10px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.96);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  box-shadow: 0 14px 32px rgba(2, 6, 23, 0.55);
+  backdrop-filter: blur(10px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.timeout-initiator-popover.is-up {
+  top: auto;
+  bottom: calc(100% + 8px);
+}
+
+.timeout-initiator-title {
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: rgba(248, 250, 252, 0.72);
+  text-align: center;
+}
+
+.timeout-initiator-choices {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.timeout-initiator-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 0.76rem;
+  font-weight: 800;
+  color: #f8fafc;
+  cursor: pointer;
+  transition: transform 0.12s ease, filter 0.12s ease;
+}
+
+.timeout-initiator-btn:hover {
+  filter: brightness(1.12);
+}
+
+.timeout-initiator-btn:active {
+  transform: scale(0.96);
+}
+
+.timeout-initiator-btn.is-team-a {
+  background: rgba(34, 197, 94, 0.22);
+  border-color: rgba(74, 222, 128, 0.45);
+}
+
+.timeout-initiator-btn.is-team-b {
+  background: rgba(251, 113, 133, 0.22);
+  border-color: rgba(251, 113, 133, 0.45);
+}
+
+.timeout-initiator-btn.is-confirm-finish {
+  justify-content: center;
+  background: rgba(239, 68, 68, 0.28);
+  border-color: rgba(248, 113, 113, 0.55);
+}
+
+.timeout-initiator-btn.is-cancel {
+  justify-content: center;
+  background: rgba(148, 163, 184, 0.16);
+  border-color: rgba(148, 163, 184, 0.3);
+}
+
+.timeout-initiator-btn span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timeout-initiator-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+  filter: grayscale(0.4);
+}
+
+.timeout-used-badge {
+  flex-shrink: 0;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.7);
+  font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.fs-board-tile.is-timeout-active,
+.sideout-score-card.is-timeout-active {
+  cursor: default;
+}
+
+.fs-board-tile.is-timeout-muted,
+.sideout-score-card.is-timeout-muted {
+  opacity: 0.34 !important;
+  filter: grayscale(0.8);
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.timeout-radial-clock {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 0;
+  cursor: default;
+}
+
+.timeout-radial-clock.is-card {
+  flex: 1;
+  gap: 6px;
+}
+
+.timeout-radial-clock.is-tile {
+  align-self: stretch;
+  height: 100%;
+  max-height: 100%;
+  gap: clamp(12px, 2vh, 22px);
+}
+
+.timeout-radial-clock.is-card .timeout-radial-ring-wrap {
+  width: min(76px, 100%);
+  aspect-ratio: 1;
+}
+
+.timeout-radial-clock.is-tile .timeout-radial-ring-wrap {
+  height: clamp(150px, 34vh, 270px);
+  max-height: calc(100% - 64px);
+  max-width: 100%;
+  aspect-ratio: 1;
+}
+
+.timeout-radial-clock.is-expired .timeout-radial-ring-wrap {
+  border-radius: 999px;
+  animation: timeoutPulse 1s ease-in-out infinite;
+}
+
+@keyframes timeoutPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 8px rgba(239, 68, 68, 0);
+  }
+}
+
+.timeout-radial-ring-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.timeout-radial-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.timeout-radial-clock.is-card .timeout-radial-track {
+  stroke: rgba(15, 23, 42, 0.16);
+}
+
+.timeout-radial-clock.is-tile .timeout-radial-track {
+  stroke: rgba(255, 255, 255, 0.14);
+}
+
+.timeout-radial-progress {
+  transition: stroke-dashoffset 0.35s linear, stroke 0.2s ease;
+}
+
+.timeout-radial-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+}
+
+.timeout-radial-sec {
+  font-family: var(--font-display);
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.timeout-radial-clock.is-card .timeout-radial-sec {
+  font-size: 1.7rem;
+  color: #0f172a;
+}
+
+.timeout-radial-clock.is-tile .timeout-radial-sec {
+  font-size: clamp(2.8rem, 8vh, 5.2rem);
+  color: #f8fafc;
+}
+
+.timeout-radial-unit {
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  line-height: 1;
+}
+
+.timeout-radial-clock.is-card .timeout-radial-unit {
+  font-size: 0.56rem;
+  color: rgba(15, 23, 42, 0.65);
+}
+
+.timeout-radial-clock.is-tile .timeout-radial-unit {
+  font-size: clamp(0.75rem, 1.5vh, 1.1rem);
+  color: rgba(248, 250, 252, 0.68);
+}
+
+.timeout-radial-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.timeout-radial-clock.is-tile .timeout-radial-actions {
+  gap: 22px;
+}
+
+.timeout-radial-btn {
+  height: 30px;
+  padding: 0 10px;
+  gap: 4px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(15, 23, 42, 0.22);
+  background: rgba(15, 23, 42, 0.12);
+  color: #0f172a;
+  font-size: 0.72rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.timeout-radial-clock.is-tile .timeout-radial-btn {
+  height: 44px;
+  min-width: 96px;
+  padding: 0 18px;
+  gap: 7px;
+  font-size: 0.9rem;
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.12);
+  color: #f8fafc;
+}
+
+.timeout-radial-btn.is-undo:hover {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: rgba(245, 158, 11, 0.55);
+}
+
+.timeout-radial-btn.is-end {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.42);
+}
+
+.timeout-radial-clock.is-tile .timeout-radial-btn.is-end {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(248, 113, 113, 0.5);
+}
+
+.timeout-radial-btn:hover {
+  filter: brightness(1.1);
+}
+
+.timeout-radial-btn.is-end:hover {
+  background: rgba(239, 68, 68, 0.25);
+  border-color: rgba(239, 68, 68, 0.6);
+}
+
+/* ── Emergency Game Pause Overlay ────────────────────────────────────────── */
+.game-paused-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(14px, 3vw, 32px);
+  border-radius: 20px;
+  background: rgba(2, 6, 23, 0.78);
+  backdrop-filter: blur(8px);
+}
+
+.game-paused-card {
+  width: min(780px, 90%);
+  min-height: min(360px, 72%);
+  padding: clamp(24px, 4vh, 48px) clamp(20px, 4vw, 40px);
+  border-radius: 24px;
+  background: rgba(15, 23, 42, 0.96);
+  border: 2px solid rgba(251, 191, 36, 0.5);
+  box-shadow: 0 24px 56px rgba(2, 6, 23, 0.72);
+  color: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: clamp(12px, 2vh, 18px);
+}
+
+.game-paused-card svg:first-child {
+  color: #fbbf24;
+  width: clamp(32px, 4.5vw, 48px);
+  height: clamp(32px, 4.5vw, 48px);
+}
+
+.game-paused-title {
+  font-family: var(--font-display);
+  font-size: clamp(1.5rem, 3.4vw, 2.4rem);
+  font-weight: 900;
+  letter-spacing: 0.02em;
 }

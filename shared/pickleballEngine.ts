@@ -6,6 +6,9 @@ import type {
   GameType,
   LiveGameState,
   Match,
+  MatchInterruption,
+  MatchInterruptionEndReason,
+  MatchInterruptionType,
   MatchParticipant,
   ObjectiveSluggingStats,
   Player,
@@ -66,6 +69,10 @@ export function createInitialLiveState(opts: CreateLiveStateOptions): LiveGameSt
     },
     winnerTeam: null,
     isFirstServeOfGame: true,
+    timeoutsUsed: { A: 0, B: 0 },
+    activeInterruption: null,
+    interruptions: [],
+    pendingDelayNote: null,
     rallies: [],
     redoStack: [],
     version: 0,
@@ -214,7 +221,11 @@ function swapTeamPositions(pos: { right: string | null; left: string | null }) {
 export function recordRally(
   state: LiveGameState,
   rallyWinner: TeamId,
-  matchId: string
+  matchId: string,
+  options?: {
+    delayFlag?: boolean;
+    cadenceNote?: 'normal' | 'ball_retrieval' | 'timeout' | 'game_paused' | null;
+  }
 ): LiveGameState {
   if (state.winnerTeam || state.awaitingNextGame) {
     return state;
@@ -339,6 +350,9 @@ export function recordRally(
     redoStack: [],
   };
 
+  const effectiveCadenceNote = options?.cadenceNote ?? state.pendingDelayNote ?? null;
+  const effectiveDelayFlag = Boolean(options?.delayFlag || effectiveCadenceNote);
+
   const callout = formatScoreCallout(nextStateBase);
   const rallyEvent: RallyEvent = {
     id: crypto.randomUUID ? crypto.randomUUID() : `rally_${Date.now()}_${state.rallies.length + 1}`,
@@ -362,10 +376,13 @@ export function recordRally(
     },
     outcome_tag: null,
     outcome_player_id: null,
+    ...(effectiveDelayFlag ? { delay_flag: true } : {}),
+    ...(effectiveCadenceNote ? { cadence_note: effectiveCadenceNote } : {}),
   };
 
   return {
     ...nextStateBase,
+    pendingDelayNote: null,
     rallies: [...state.rallies, rallyEvent],
     version: (state.version ?? state.rallies.length) + 1,
   };
@@ -394,6 +411,9 @@ export function startNextBo3Game(
     servingTeam: nextServingTeam,
     serverNumber,
     isFirstServeOfGame: true,
+    timeoutsUsed: { A: 0, B: 0 },
+    activeInterruption: null,
+    pendingDelayNote: null,
     positions: {
       teamA: {
         right: initialTeamAPlayers[0] ?? null,
@@ -466,8 +486,123 @@ export function undoLastRally(
     ...state.redoStack,
   ];
 
+  rebuilt.timeoutsUsed = state.timeoutsUsed ?? { A: 0, B: 0 };
+  rebuilt.activeInterruption = state.activeInterruption ?? null;
+  rebuilt.interruptions = state.interruptions ?? [];
+  rebuilt.pendingDelayNote = state.pendingDelayNote ?? null;
   rebuilt.version = (state.version ?? state.rallies.length) + 1;
   return rebuilt;
+}
+
+/** Official/house-rule timeout allowance per team for a single game. */
+export function getMaxTimeoutsPerTeam(targetScore: TargetScore): number {
+  if (targetScore <= 5) return 1;
+  if (targetScore >= 21) return 3;
+  return 2;
+}
+
+/** Starts a persisted timeout or game pause inside `LiveGameState`. */
+export function startMatchInterruption(
+  state: LiveGameState,
+  params: {
+    type: MatchInterruptionType;
+    team?: TeamId | null;
+    totalSec?: number | null;
+    startedAt?: string;
+  }
+): LiveGameState {
+  if (state.winnerTeam || state.awaitingNextGame || state.activeInterruption) {
+    return state;
+  }
+  const timeoutsUsed = {
+    A: state.timeoutsUsed?.A ?? 0,
+    B: state.timeoutsUsed?.B ?? 0,
+  };
+  let team: TeamId | null = params.team ?? null;
+  if (params.type === 'timeout') {
+    if (team !== 'A' && team !== 'B') return state;
+    if (timeoutsUsed[team] >= getMaxTimeoutsPerTeam(state.targetScore)) {
+      return state;
+    }
+    timeoutsUsed[team] += 1;
+  } else {
+    team = null;
+  }
+
+  const interruption: MatchInterruption = {
+    id:
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `intr_${Date.now()}_${(state.interruptions?.length ?? 0) + 1}`,
+    type: params.type,
+    team,
+    game_number: (state.currentGameNumber ?? 1) as 1 | 2 | 3,
+    after_seq: state.rallies[state.rallies.length - 1]?.seq ?? 0,
+    started_at: params.startedAt ?? new Date().toISOString(),
+    total_sec: params.type === 'timeout' ? (params.totalSec ?? 60) : null,
+  };
+
+  return {
+    ...state,
+    timeoutsUsed,
+    activeInterruption: interruption,
+    version: (state.version ?? state.rallies.length) + 1,
+  };
+}
+
+/** Cancels the active interruption (e.g. accidental timeout) and refunds any timeout count. */
+export function undoActiveInterruption(state: LiveGameState): LiveGameState {
+  const active = state.activeInterruption;
+  if (!active) return state;
+
+  const timeoutsUsed = {
+    A: state.timeoutsUsed?.A ?? 0,
+    B: state.timeoutsUsed?.B ?? 0,
+  };
+  if (active.type === 'timeout' && active.team) {
+    timeoutsUsed[active.team] = Math.max(0, timeoutsUsed[active.team] - 1);
+  }
+
+  return {
+    ...state,
+    timeoutsUsed,
+    activeInterruption: null,
+    pendingDelayNote: null,
+    version: (state.version ?? state.rallies.length) + 1,
+  };
+}
+
+/** Finalizes the active interruption with an end timestamp and appends it to `interruptions`. */
+export function finishActiveInterruption(
+  state: LiveGameState,
+  reason: MatchInterruptionEndReason,
+  endedAt?: string
+): LiveGameState {
+  const active = state.activeInterruption;
+  if (!active) return state;
+
+  const endIso = endedAt ?? new Date().toISOString();
+  const startMs = Date.parse(active.started_at);
+  const endMs = Date.parse(endIso);
+  const durationSec =
+    Number.isFinite(startMs) && Number.isFinite(endMs)
+      ? Math.max(0, Math.round((endMs - startMs) / 1000))
+      : null;
+
+  const finalized: MatchInterruption = {
+    ...active,
+    ended_at: endIso,
+    duration_sec: durationSec,
+    ended_reason: reason,
+  };
+
+  return {
+    ...state,
+    activeInterruption: null,
+    interruptions: [...(state.interruptions ?? []), finalized],
+    pendingDelayNote: reason === 'match_finished' ? null : active.type,
+    version: (state.version ?? state.rallies.length) + 1,
+  };
 }
 
 /** Re-applies the most recently undone rally from `redoStack`. */
@@ -854,8 +989,13 @@ export function computeMatchAnalytics(
       switchIdx = i;
     }
 
-    // Pace between rallies
-    if (i > 0) {
+    // Pace between rallies (skip explicit timeout/ball-retrieval delays)
+    const isExplicitDelay =
+      Boolean(r.delay_flag) ||
+      r.cadence_note === 'timeout' ||
+      r.cadence_note === 'ball_retrieval' ||
+      r.cadence_note === 'game_paused';
+    if (i > 0 && !isExplicitDelay) {
       const prevMs = Date.parse(rallies[i - 1].created_at);
       const curMs = Date.parse(r.created_at);
       if (Number.isFinite(prevMs) && Number.isFinite(curMs)) {

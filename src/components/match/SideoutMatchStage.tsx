@@ -2,8 +2,11 @@ import {
   ArrowLeftRight,
   CheckCircle2,
   Home,
+  Pause,
+  Play,
   Redo2,
   RotateCcw,
+  Timer,
   Users,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -15,6 +18,7 @@ import { GoodGameOverlay } from './GoodGameOverlay';
 import type { MascotMood } from './PickleballMascot';
 import { RollingNumber } from './RollingDigit';
 import { SideoutCourtCanvas, type CourtTransitionCue } from './SideoutCourtCanvas';
+import { TimeoutRadialClock, type ActiveTimeoutState } from './TimeoutRadialClock';
 
 interface SideoutMatchStageProps {
   lang: Lang;
@@ -40,6 +44,14 @@ interface SideoutMatchStageProps {
   onNextGame?: () => void;
   onRematch: () => void;
   onBack: () => void;
+  activeTimeout: ActiveTimeoutState | null;
+  timeoutsUsed: { A: number; B: number };
+  maxTimeoutsPerTeam: number;
+  onStartTimeout: (team: TeamId) => void;
+  onUndoTimeout: () => void;
+  onEndTimeout: () => void;
+  isGamePaused: boolean;
+  onToggleGamePause: () => void;
 }
 
 function getCardBadge(
@@ -94,9 +106,19 @@ export function SideoutMatchStage({
   onNextGame,
   onRematch,
   onBack,
+  activeTimeout,
+  timeoutsUsed,
+  maxTimeoutsPerTeam,
+  onStartTimeout,
+  onUndoTimeout,
+  onEndTimeout,
+  isGamePaused,
+  onToggleGamePause,
 }: SideoutMatchStageProps) {
   const [mascotMood, setMascotMood] = useState<MascotMood>('serving');
   const [transitionCue, setTransitionCue] = useState<CourtTransitionCue>(null);
+  const [timeoutPickerOpen, setTimeoutPickerOpen] = useState(false);
+  const [confirmFinishOpen, setConfirmFinishOpen] = useState(false);
 
   const isBo3 = (liveState.bestOf ?? 1) === 3;
   const gameNum = liveState.currentGameNumber ?? 1;
@@ -325,13 +347,33 @@ export function SideoutMatchStage({
         <motion.button
           type="button"
           id="btn-rally-team-a"
-          className="sideout-score-card is-team-a"
-          whileTap={{ scale: 0.96 }}
-          onClick={() => onRally('A')}
+          className={`sideout-score-card is-team-a ${
+            activeTimeout
+              ? activeTimeout.team === 'A'
+                ? 'is-timeout-active'
+                : 'is-timeout-muted'
+              : ''
+          }`}
+          whileTap={activeTimeout ? undefined : { scale: 0.96 }}
+          aria-disabled={Boolean(liveState.winnerTeam || liveState.awaitingNextGame || activeTimeout)}
+          onClick={() => {
+            if (activeTimeout) return;
+            onRally('A');
+          }}
           disabled={Boolean(liveState.winnerTeam || liveState.awaitingNextGame)}
         >
           <span className="sideout-card-name">{activeMatch.team_a_name}</span>
-          <RollingNumber value={liveState.teamAScore} className="sideout-card-score" />
+          {activeTimeout?.team === 'A' ? (
+            <TimeoutRadialClock
+              timeout={activeTimeout}
+              lang={lang}
+              variant="card"
+              onUndo={onUndoTimeout}
+              onEnd={onEndTimeout}
+            />
+          ) : (
+            <RollingNumber value={liveState.teamAScore} className="sideout-card-score" />
+          )}
           <span className="sideout-card-badge-slot">
             {badgeA && (
               <span className={`sideout-card-badge ${badgeA.tone === 'win' ? 'is-win' : ''}`}>
@@ -347,7 +389,7 @@ export function SideoutMatchStage({
             id="btn-undo-rally"
             className="sideout-circle-text-btn"
             onClick={onUndo}
-            disabled={liveState.rallies.length === 0}
+            disabled={liveState.rallies.length === 0 && !activeTimeout}
             title={isJa ? '1つ戻す' : 'Undo last rally'}
           >
             {isJa ? '戻す' : 'Undo'}
@@ -366,13 +408,33 @@ export function SideoutMatchStage({
         <motion.button
           type="button"
           id="btn-rally-team-b"
-          className="sideout-score-card is-team-b"
-          whileTap={{ scale: 0.96 }}
-          onClick={() => onRally('B')}
+          className={`sideout-score-card is-team-b ${
+            activeTimeout
+              ? activeTimeout.team === 'B'
+                ? 'is-timeout-active'
+                : 'is-timeout-muted'
+              : ''
+          }`}
+          whileTap={activeTimeout ? undefined : { scale: 0.96 }}
+          aria-disabled={Boolean(liveState.winnerTeam || liveState.awaitingNextGame || activeTimeout)}
+          onClick={() => {
+            if (activeTimeout) return;
+            onRally('B');
+          }}
           disabled={Boolean(liveState.winnerTeam || liveState.awaitingNextGame)}
         >
           <span className="sideout-card-name">{activeMatch.team_b_name}</span>
-          <RollingNumber value={liveState.teamBScore} className="sideout-card-score" />
+          {activeTimeout?.team === 'B' ? (
+            <TimeoutRadialClock
+              timeout={activeTimeout}
+              lang={lang}
+              variant="card"
+              onUndo={onUndoTimeout}
+              onEnd={onEndTimeout}
+            />
+          ) : (
+            <RollingNumber value={liveState.teamBScore} className="sideout-card-score" />
+          )}
           <span className="sideout-card-badge-slot">
             {badgeB && (
               <span className={`sideout-card-badge ${badgeB.tone === 'win' ? 'is-win' : ''}`}>
@@ -444,17 +506,127 @@ export function SideoutMatchStage({
             </button>
           </>
         )}
-        {!liveState.winnerTeam && (
+        {!liveState.winnerTeam && !liveState.awaitingNextGame && (
+          <div className="timeout-selector-anchor">
+            <button
+              type="button"
+              className={`sideout-util-btn ${activeTimeout || timeoutPickerOpen ? 'is-accent' : ''}`}
+              disabled={
+                Boolean(activeTimeout) ||
+                isGamePaused ||
+                (timeoutsUsed.A >= maxTimeoutsPerTeam && timeoutsUsed.B >= maxTimeoutsPerTeam)
+              }
+              onClick={() => {
+                if (activeTimeout || isGamePaused) return;
+                setTimeoutPickerOpen((v) => !v);
+              }}
+            >
+              <Timer size={13} /> {isJa ? 'タイムアウト' : 'Timeout'}
+            </button>
+            {timeoutPickerOpen && !activeTimeout && (
+              <div className="timeout-initiator-popover is-up">
+                <span className="timeout-initiator-title">
+                  {isJa ? 'どちらのタイムアウト？' : 'Who called timeout?'}
+                </span>
+                <div className="timeout-initiator-choices">
+                  <button
+                    type="button"
+                    className="timeout-initiator-btn is-team-a"
+                    disabled={timeoutsUsed.A >= maxTimeoutsPerTeam}
+                    onClick={() => {
+                      onStartTimeout('A');
+                      setTimeoutPickerOpen(false);
+                    }}
+                  >
+                    <span>{activeMatch.team_a_name}</span>
+                    <span className="timeout-used-badge">
+                      {Math.max(0, maxTimeoutsPerTeam - timeoutsUsed.A)}/{maxTimeoutsPerTeam}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="timeout-initiator-btn is-team-b"
+                    disabled={timeoutsUsed.B >= maxTimeoutsPerTeam}
+                    onClick={() => {
+                      onStartTimeout('B');
+                      setTimeoutPickerOpen(false);
+                    }}
+                  >
+                    <span>{activeMatch.team_b_name}</span>
+                    <span className="timeout-used-badge">
+                      {Math.max(0, maxTimeoutsPerTeam - timeoutsUsed.B)}/{maxTimeoutsPerTeam}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+        {!liveState.winnerTeam && !liveState.awaitingNextGame && (
           <button
             type="button"
-            className="sideout-util-btn is-accent"
-            onClick={onFinishEarly}
-            disabled={saving}
+            className={`sideout-util-btn ${isGamePaused ? 'is-accent' : ''}`}
+            onClick={onToggleGamePause}
           >
-            <CheckCircle2 size={13} /> {isJa ? '終了して保存' : 'End & Save'}
+            {isGamePaused ? <Play size={13} /> : <Pause size={13} />}{' '}
+            {isGamePaused
+              ? isJa
+                ? '再開'
+                : 'Resume'
+              : isJa
+                ? '中断'
+                : 'Pause'}
           </button>
         )}
+        {!liveState.winnerTeam && (
+          <div className="timeout-selector-anchor">
+            <button
+              type="button"
+              className={`sideout-util-btn is-accent ${confirmFinishOpen ? 'is-confirm-open' : ''}`}
+              onClick={() => setConfirmFinishOpen((v) => !v)}
+              disabled={saving}
+            >
+              <CheckCircle2 size={13} /> {isJa ? '終了して保存' : 'End & Save'}
+            </button>
+            {confirmFinishOpen && (
+              <div className="timeout-initiator-popover is-up">
+                <span className="timeout-initiator-title">
+                  {isJa ? '試合を終了して保存しますか？' : 'Finish & exit match?'}
+                </span>
+                <div className="timeout-initiator-choices">
+                  <button
+                    type="button"
+                    className="timeout-initiator-btn is-confirm-finish"
+                    onClick={() => {
+                      setConfirmFinishOpen(false);
+                      onFinishEarly();
+                    }}
+                  >
+                    <span>{isJa ? '終了する' : 'Yes, Finish'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="timeout-initiator-btn is-cancel"
+                    onClick={() => setConfirmFinishOpen(false)}
+                  >
+                    <span>{isJa ? 'キャンセル' : 'Cancel'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
+
+      {/* Emergency Pause Overlay */}
+      {isGamePaused && !liveState.winnerTeam && (
+        <div className="game-paused-overlay" role="dialog" aria-label={isJa ? '試合中断中' : 'Game Paused'}>
+          <div className="game-paused-card">
+            <Pause size={26} />
+            <div className="game-paused-title">{isJa ? '試合中断中' : 'Game Paused'}</div>
+          </div>
+        </div>
+      )}
 
       {/* Good Game Iris-Wipe Victory Screen */}
       <AnimatePresence>

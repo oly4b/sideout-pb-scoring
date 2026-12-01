@@ -8,18 +8,22 @@ import {
   computePlayerSkillProfiles,
   computeSessionHighlights,
   createInitialLiveState,
+  finishActiveInterruption,
   formatScoreCallout,
   getActiveServerPlayerId,
   getActiveServerSide,
   getEffectiveTargetScore,
+  getMaxTimeoutsPerTeam,
   isGamePoint,
   isUpsetMatch,
   reconcileMatchRallies,
   recordRally,
   redoLastRally,
+  startMatchInterruption,
   startNextBo3Game,
   swapTeamBoxesManually,
   tagRallyOutcome,
+  undoActiveInterruption,
   undoLastRally,
 } from './pickleballEngine';
 import type { Match, Player, Session } from './types';
@@ -1075,5 +1079,84 @@ describe('pickleballEngine', () => {
     });
     expect(reconciled).toHaveLength(2);
     expect(reconciled[0].outcome_tag).toBe('winner');
+  });
+
+  it('persists timeouts, game pauses, undo, and delay tagging in LiveGameState', () => {
+    expect(getMaxTimeoutsPerTeam(5)).toBe(1);
+    expect(getMaxTimeoutsPerTeam(11)).toBe(2);
+    expect(getMaxTimeoutsPerTeam(15)).toBe(2);
+    expect(getMaxTimeoutsPerTeam(21)).toBe(3);
+
+    let s = createInitialLiveState({
+      gameType: 'singles',
+      scoringMode: 'side_out',
+      targetScore: 5,
+      winByTwo: false,
+      bestOf: 3,
+      initialServingTeam: 'A',
+      teamAPlayers: ['pA', null],
+      teamBPlayers: ['pB', null],
+    });
+
+    // Accidental timeout for A -> undo refunds allowance and leaves no interruption history
+    s = startMatchInterruption(s, {
+      type: 'timeout',
+      team: 'A',
+      totalSec: 60,
+      startedAt: '2026-12-01T10:00:00.000Z',
+    });
+    expect(s.timeoutsUsed).toEqual({ A: 1, B: 0 });
+    expect(s.activeInterruption?.team).toBe('A');
+    s = undoActiveInterruption(s);
+    expect(s.timeoutsUsed).toEqual({ A: 0, B: 0 });
+    expect(s.activeInterruption).toBeNull();
+    expect(s.interruptions).toHaveLength(0);
+
+    // Real timeout for A -> max 1 on 5-pt game, second call ignored
+    s = startMatchInterruption(s, {
+      type: 'timeout',
+      team: 'A',
+      totalSec: 60,
+      startedAt: '2026-12-01T10:01:00.000Z',
+    });
+    s = finishActiveInterruption(s, 'ended', '2026-12-01T10:01:35.000Z');
+    expect(s.timeoutsUsed).toEqual({ A: 1, B: 0 });
+    expect(s.interruptions).toHaveLength(1);
+    expect(s.interruptions![0]).toMatchObject({
+      type: 'timeout',
+      team: 'A',
+      duration_sec: 35,
+      ended_reason: 'ended',
+    });
+    expect(s.pendingDelayNote).toBe('timeout');
+
+    // Second timeout for A in 5-pt game is blocked
+    const blocked = startMatchInterruption(s, { type: 'timeout', team: 'A', totalSec: 60 });
+    expect(blocked).toBe(s);
+
+    // Next rally consumes pendingDelayNote and clears it
+    s = recordRally(s, 'A', 'm_intr');
+    expect(s.rallies[0].delay_flag).toBe(true);
+    expect(s.rallies[0].cadence_note).toBe('timeout');
+    expect(s.pendingDelayNote).toBeNull();
+
+    // Game pause -> finalized on match_finished even if no rally follows
+    s = startMatchInterruption(s, {
+      type: 'game_paused',
+      startedAt: '2026-12-01T10:02:00.000Z',
+    });
+    s = finishActiveInterruption(s, 'match_finished', '2026-12-01T10:04:00.000Z');
+    expect(s.interruptions).toHaveLength(2);
+    expect(s.interruptions![1]).toMatchObject({
+      type: 'game_paused',
+      team: null,
+      duration_sec: 120,
+      ended_reason: 'match_finished',
+    });
+
+    // Undo rally preserves timeoutsUsed & interruptions
+    s = undoLastRally(s, 'A', ['pA', null], ['pB', null]);
+    expect(s.timeoutsUsed).toEqual({ A: 1, B: 0 });
+    expect(s.interruptions).toHaveLength(2);
   });
 });

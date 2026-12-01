@@ -58,7 +58,7 @@ export interface RallyEvent {
   outcome_tag?: RallyOutcomeTag | null;
   outcome_player_id?: string | null;
   delay_flag?: boolean | null;
-  cadence_note?: 'normal' | 'ball_retrieval' | 'timeout' | null;
+  cadence_note?: 'normal' | 'ball_retrieval' | 'timeout' | 'game_paused' | null;
   rally_duration_ms?: number | null;
 }
 
@@ -75,6 +75,23 @@ export interface Bo3GameResult {
   teamAScore: number;
   teamBScore: number;
   winnerTeam: TeamId;
+}
+
+export type MatchInterruptionType = 'timeout' | 'game_paused';
+
+export type MatchInterruptionEndReason = 'ended' | 'expired' | 'resumed' | 'match_finished';
+
+export interface MatchInterruption {
+  id: string;
+  type: MatchInterruptionType;
+  team: TeamId | null;
+  game_number: 1 | 2 | 3;
+  after_seq: number;
+  started_at: string;
+  total_sec: number | null;
+  ended_at?: string | null;
+  duration_sec?: number | null;
+  ended_reason?: MatchInterruptionEndReason | null;
 }
 
 export interface CourtPositions {
@@ -108,6 +125,10 @@ export interface LiveGameState {
   winnerTeam: TeamId | null;
   isFirstServeOfGame: boolean;
   version?: number;
+  timeoutsUsed?: { A: number; B: number };
+  activeInterruption?: MatchInterruption | null;
+  interruptions?: MatchInterruption[];
+  pendingDelayNote?: MatchInterruptionType | null;
   rallies: RallyEvent[];
   redoStack: Array<{
     teamAScore: number;

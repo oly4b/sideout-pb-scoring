@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { computeEndsSwitched, createInitialLiveState } from '../../shared/pickleballEngine';
+import {
+  computeEndsSwitched,
+  createInitialLiveState,
+  finishActiveInterruption,
+} from '../../shared/pickleballEngine';
 import type { LiveGameState, Match } from '../../shared/types';
 import { api, ConflictError } from '../lib/api';
 import type { Lang } from '../lib/i18n';
@@ -49,6 +53,7 @@ export interface UseLiveMatchSessionOptions {
   activeMatch: Match | null;
   autoSwitchEnds: boolean;
   defaultAutoSwitchEnds: boolean;
+  isPaused?: boolean;
   onSyncDefaultAutoSwitch: (enabled: boolean) => void;
   onMatchUpdated: (match: Match) => void;
   onNotify: (msg: string) => void;
@@ -67,6 +72,7 @@ export function useLiveMatchSession({
   activeMatch,
   autoSwitchEnds,
   defaultAutoSwitchEnds,
+  isPaused = false,
   onSyncDefaultAutoSwitch,
   onMatchUpdated,
   onNotify,
@@ -139,14 +145,20 @@ export function useLiveMatchSession({
   }, [activeMatch?.id]);
 
   useEffect(() => {
-    if (!activeMatch || !liveState || liveState.winnerTeam || activeMatch.status === 'completed') {
+    if (
+      !activeMatch ||
+      !liveState ||
+      liveState.winnerTeam ||
+      activeMatch.status === 'completed' ||
+      isPaused
+    ) {
       return;
     }
     const id = window.setInterval(() => {
       setElapsedSeconds((prev) => prev + 1);
     }, 1000);
     return () => window.clearInterval(id);
-  }, [activeMatch?.id, activeMatch?.status, liveState?.winnerTeam]);
+  }, [activeMatch?.id, activeMatch?.status, liveState?.winnerTeam, isPaused]);
 
   useEffect(() => {
     if (!activeMatch || activeMatch.status === 'completed') return;
@@ -369,10 +381,13 @@ export function useLiveMatchSession({
         await inFlightSaveRef.current.catch(() => undefined);
       }
       setSaving(true);
+      const baseState = liveState.activeInterruption
+        ? finishActiveInterruption(liveState, 'match_finished')
+        : liveState;
       const finishedState: LiveGameState = {
-        ...liveState,
+        ...baseState,
         winnerTeam: winner,
-        version: (liveState.version ?? liveState.rallies.length) + 1,
+        version: (baseState.version ?? baseState.rallies.length) + 1,
       };
       await commitMatchUpdate(activeMatch, finishedState, elapsedSeconds, true);
       setLiveState(finishedState);
