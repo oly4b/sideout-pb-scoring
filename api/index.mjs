@@ -372,6 +372,10 @@ function createInitialLiveState(opts) {
     },
     winnerTeam: null,
     isFirstServeOfGame: true,
+    timeoutsUsed: { A: 0, B: 0 },
+    activeInterruption: null,
+    interruptions: [],
+    pendingDelayNote: null,
     rallies: [],
     redoStack: [],
     version: 0
@@ -446,7 +450,7 @@ function checkWinner(teamAScore, teamBScore, targetScore, winByTwo, pointCap) {
 function swapTeamPositions(pos) {
   return { right: pos.left, left: pos.right };
 }
-function recordRally(state, rallyWinner, matchId) {
+function recordRally(state, rallyWinner, matchId, options) {
   if (state.winnerTeam || state.awaitingNextGame) {
     return state;
   }
@@ -554,6 +558,8 @@ function recordRally(state, rallyWinner, matchId) {
     rallies: state.rallies,
     redoStack: []
   };
+  const effectiveCadenceNote = options?.cadenceNote ?? state.pendingDelayNote ?? null;
+  const effectiveDelayFlag = Boolean(options?.delayFlag || effectiveCadenceNote);
   const callout = formatScoreCallout(nextStateBase);
   const rallyEvent = {
     id: crypto.randomUUID ? crypto.randomUUID() : `rally_${Date.now()}_${state.rallies.length + 1}`,
@@ -576,10 +582,13 @@ function recordRally(state, rallyWinner, matchId) {
       teamB: { ...state.positions.teamB }
     },
     outcome_tag: null,
-    outcome_player_id: null
+    outcome_player_id: null,
+    ...effectiveDelayFlag ? { delay_flag: true } : {},
+    ...effectiveCadenceNote ? { cadence_note: effectiveCadenceNote } : {}
   };
   return {
     ...nextStateBase,
+    pendingDelayNote: null,
     rallies: [...state.rallies, rallyEvent],
     version: (state.version ?? state.rallies.length) + 1
   };

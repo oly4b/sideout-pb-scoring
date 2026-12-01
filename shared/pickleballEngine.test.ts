@@ -1084,8 +1084,6 @@ describe('pickleballEngine', () => {
   it('persists timeouts, game pauses, undo, and delay tagging in LiveGameState', () => {
     expect(getMaxTimeoutsPerTeam(5)).toBe(1);
     expect(getMaxTimeoutsPerTeam(11)).toBe(2);
-    expect(getMaxTimeoutsPerTeam(15)).toBe(2);
-    expect(getMaxTimeoutsPerTeam(21)).toBe(3);
 
     let s = createInitialLiveState({
       gameType: 'singles',

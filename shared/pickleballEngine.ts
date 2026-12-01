@@ -496,9 +496,7 @@ export function undoLastRally(
 
 /** Official/house-rule timeout allowance per team for a single game. */
 export function getMaxTimeoutsPerTeam(targetScore: TargetScore): number {
-  if (targetScore <= 5) return 1;
-  if (targetScore >= 21) return 3;
-  return 2;
+  return targetScore <= 5 ? 1 : 2;
 }
 
 /** Starts a persisted timeout or game pause inside `LiveGameState`. */
