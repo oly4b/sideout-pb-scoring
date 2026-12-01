@@ -1,4 +1,5 @@
 import { computeDuprRatings, MIN_MATCHES_FOR_RATING } from './ratingEngine';
+import { computeObjectiveSlugging, computeObjectiveSluggingForEntries } from './statsEngine';
 import type {
   CourtPositions,
   CourtSide,
@@ -6,6 +7,7 @@ import type {
   LiveGameState,
   Match,
   MatchParticipant,
+  ObjectiveSluggingStats,
   Player,
   RallyEvent,
   RallyEventType,
@@ -92,7 +94,7 @@ export function getActiveServerSide(state: LiveGameState): 'right' | 'left' {
   // - If Server 1 scores, serving team swaps boxes -> Server 1 is now on left and serves from left.
   // - If Server 1 faults -> Server 2 serves from the opposite box (whichever box Server 2 is currently in).
   // Let's derive exact active server side from box swaps + server number!
-  if (state.gameType === 'singles') {
+  if (state.gameType === 'singles' || state.scoringMode === 'rally') {
     return servingScore % 2 === 0 ? 'right' : 'left';
   }
   // In doubles, right box is the "even" court for the starting server.
@@ -115,9 +117,10 @@ function deriveDoublesServerSide(state: LiveGameState): 'right' | 'left' {
   let server1Points = 0;
   let sawServerChange = false;
 
+  const activeGame = state.currentGameNumber ?? 1;
   for (let i = state.rallies.length - 1; i >= 0; i--) {
     const ev = state.rallies[i];
-    if (ev.event_type === 'side_out') {
+    if ((ev.game_number ?? 1) !== activeGame || ev.event_type === 'side_out') {
       break;
     }
     if (ev.event_type === 'server_change') {
@@ -264,20 +267,19 @@ export function recordRally(
       }
     }
   } else {
-    // Rally scoring: every rally awards a point
+    // Rally scoring: every rally awards a point and swaps the scoring team's boxes in doubles
     if (rallyWinner === 'A') {
       teamAScore += 1;
+      if (state.gameType === 'doubles') {
+        positions.teamA = swapTeamPositions(positions.teamA);
+      }
     } else {
       teamBScore += 1;
+      if (state.gameType === 'doubles') {
+        positions.teamB = swapTeamPositions(positions.teamB);
+      }
     }
     if (rallyWinner === state.servingTeam) {
-      if (state.gameType === 'doubles') {
-        if (rallyWinner === 'A') {
-          positions.teamA = swapTeamPositions(positions.teamA);
-        } else {
-          positions.teamB = swapTeamPositions(positions.teamB);
-        }
-      }
       eventType = 'point';
     } else {
       servingTeam = rallyWinner;
@@ -439,7 +441,7 @@ export function undoLastRally(
   }
   // Preserve original timestamps/ids for remaining rallies
   rebuilt.rallies = remainingRallies;
-  if (popped.positions) {
+  if (popped.positions && (popped.game_number ?? 1) === (rebuilt.currentGameNumber ?? 1)) {
     rebuilt.positions = {
       teamA: { ...popped.positions.teamA },
       teamB: { ...popped.positions.teamB },
@@ -559,7 +561,7 @@ export function computeMomentum(rallies: RallyEvent[]): MomentumSummary {
   return { teamAPercent, teamBPercent, streakTeam, streakCount, lastFive };
 }
 
-export interface TeamMatchAnalytics {
+export interface TeamMatchAnalytics extends ObjectiveSluggingStats {
   ralliesWon: number;
   rallyWinPct: number;
   servesTotal: number;
@@ -659,6 +661,11 @@ function emptyTeamAnalytics(): TeamMatchAnalytics {
     maxLead: 0,
     gamePointsFaced: 0,
     gamePointsSaved: 0,
+    sluggingPct: null,
+    directFinishCount: 0,
+    standardWinCount: 0,
+    totalBases: 0,
+    sluggingSampleSize: 0,
   };
 }
 
@@ -667,9 +674,12 @@ export function computeMatchAnalytics(
   match: Pick<
     Match,
     'rallies' | 'scoring_mode' | 'target_score' | 'win_by_two' | 'winner_team' | 'duration_seconds'
-  >
+  > & { live_state?: Match['live_state'] }
 ): MatchAnalytics {
-  const rallies = match.rallies ?? [];
+  const rallies = getMatchRalliesWithTags({
+    rallies: match.rallies ?? [],
+    live_state: match.live_state ?? null,
+  });
   const totalRallies = rallies.length;
   const teamA = emptyTeamAnalytics();
   const teamB = emptyTeamAnalytics();
@@ -871,6 +881,9 @@ export function computeMatchAnalytics(
       t.possessions > 0 ? Number((t.serveWins / t.possessions).toFixed(2)) : null;
   }
 
+  Object.assign(teamA, computeObjectiveSlugging(rallies, 'A'));
+  Object.assign(teamB, computeObjectiveSlugging(rallies, 'B'));
+
   let biggestComeback: { team: TeamId; deficit: number } | null = null;
   if (match.winner_team === 'A' && maxDeficitA > 0) {
     biggestComeback = { team: 'A', deficit: maxDeficitA };
@@ -1053,31 +1066,55 @@ export function buildTeamDisplayName(
   return `${first(members[0], fallbacks[0])} & ${first(members[1], fallbacks[1])}`;
 }
 
-/** Merges `outcome_tag` and player attribution from `live_state.rallies` onto persisted `match.rallies`. */
-export function getMatchRalliesWithTags(match: Pick<Match, 'rallies' | 'live_state'>): RallyEvent[] {
-  const rallies = match.rallies ?? [];
+/**
+ * Reconciles `match.rallies` and `match.live_state.rallies` into a single canonical timeline,
+ * preferring `live_state.rallies` when present and non-behind, and merging metadata across both.
+ */
+export function reconcileMatchRallies(
+  match: Pick<Match, 'rallies' | 'live_state'>
+): RallyEvent[] {
+  const dbRallies = match.rallies ?? [];
   const liveRallies = match.live_state?.rallies;
-  if (!liveRallies || liveRallies.length === 0) return rallies;
-  const liveMap = new Map<number, RallyEvent>();
-  for (const lr of liveRallies) {
-    liveMap.set(lr.seq, lr);
-  }
-  return rallies.map((r) => {
-    const lr = liveMap.get(r.seq);
-    if (!lr) return r;
+  if (!liveRallies) return dbRallies;
+  if (liveRallies.length === 0 && dbRallies.length === 0) return [];
+
+  const dbBySeq = new Map<number, RallyEvent>(dbRallies.map((r) => [r.seq, r]));
+  const liveBySeq = new Map<number, RallyEvent>(liveRallies.map((r) => [r.seq, r]));
+
+  const base =
+    match.live_state && liveRallies.length >= dbRallies.length ? liveRallies : dbRallies;
+
+  return base.map((r) => {
+    const db = dbBySeq.get(r.seq);
+    const lr = liveBySeq.get(r.seq);
     return {
+      ...db,
+      ...lr,
       ...r,
-      outcome_tag: r.outcome_tag ?? lr.outcome_tag ?? null,
-      outcome_player_id: r.outcome_player_id ?? lr.outcome_player_id ?? null,
-      positions: r.positions ?? lr.positions ?? null,
-      serving_player_id: r.serving_player_id ?? lr.serving_player_id ?? null,
-      receiving_player_id: r.receiving_player_id ?? lr.receiving_player_id ?? null,
-      serving_side: r.serving_side ?? lr.serving_side ?? null,
+      outcome_tag: r.outcome_tag ?? lr?.outcome_tag ?? db?.outcome_tag ?? null,
+      outcome_player_id:
+        r.outcome_player_id ?? lr?.outcome_player_id ?? db?.outcome_player_id ?? null,
+      positions: r.positions ?? lr?.positions ?? db?.positions ?? null,
+      serving_player_id:
+        r.serving_player_id ?? lr?.serving_player_id ?? db?.serving_player_id ?? null,
+      receiving_player_id:
+        r.receiving_player_id ?? lr?.receiving_player_id ?? db?.receiving_player_id ?? null,
+      serving_side: r.serving_side ?? lr?.serving_side ?? db?.serving_side ?? null,
+      game_number: r.game_number ?? lr?.game_number ?? db?.game_number,
+      delay_flag: r.delay_flag ?? lr?.delay_flag ?? db?.delay_flag ?? null,
+      cadence_note: r.cadence_note ?? lr?.cadence_note ?? db?.cadence_note ?? null,
+      rally_duration_ms:
+        r.rally_duration_ms ?? lr?.rally_duration_ms ?? db?.rally_duration_ms ?? null,
     };
   });
 }
 
-export interface PlayerSkillProfile {
+/** Merges `outcome_tag` and player attribution from `live_state.rallies` onto persisted `match.rallies`. */
+export function getMatchRalliesWithTags(match: Pick<Match, 'rallies' | 'live_state'>): RallyEvent[] {
+  return reconcileMatchRallies(match);
+}
+
+export interface PlayerSkillProfile extends ObjectiveSluggingStats {
   playerId: string;
   ralliesPlayed: number;
   ralliesWon: number;
@@ -1113,7 +1150,9 @@ export function computePlayerSkillProfiles(
   matches: Match[]
 ): Map<string, PlayerSkillProfile> {
   const profiles = new Map<string, PlayerSkillProfile>();
+  const slugEntries = new Map<string, Array<{ won: boolean; outcomeTag?: RallyOutcomeTag | null }>>();
   for (const p of players) {
+    slugEntries.set(p.id, []);
     profiles.set(p.id, {
       playerId: p.id,
       ralliesPlayed: 0,
@@ -1142,6 +1181,11 @@ export function computePlayerSkillProfiles(
       gamePointsOwned: 0,
       gamePointsConverted: 0,
       tagCounts: {},
+      sluggingPct: null,
+      directFinishCount: 0,
+      standardWinCount: 0,
+      totalBases: 0,
+      sluggingSampleSize: 0,
     });
   }
 
@@ -1220,6 +1264,7 @@ export function computePlayerSkillProfiles(
         const won = r.rally_winner === 'A';
         prof.ralliesPlayed++;
         if (won) prof.ralliesWon++;
+        slugEntries.get(pid)?.push({ won, outcomeTag: r.outcome_tag ?? null });
         if (isClutch) {
           prof.clutchRallies++;
           if (won) prof.clutchWins++;
@@ -1239,6 +1284,7 @@ export function computePlayerSkillProfiles(
         const won = r.rally_winner === 'B';
         prof.ralliesPlayed++;
         if (won) prof.ralliesWon++;
+        slugEntries.get(pid)?.push({ won, outcomeTag: r.outcome_tag ?? null });
         if (isClutch) {
           prof.clutchRallies++;
           if (won) prof.clutchWins++;
@@ -1320,8 +1366,11 @@ export function computePlayerSkillProfiles(
         }
       }
 
-      // Advance positions if point scored on serve (mirrors recordRally)
-      if (match.game_type === 'doubles' && r.event_type === 'point') {
+      // Advance positions if point scored (mirrors recordRally)
+      if (
+        match.game_type === 'doubles' &&
+        (r.event_type === 'point' || match.scoring_mode === 'rally')
+      ) {
         if (r.rally_winner === 'A') {
           positions = { ...positions, teamA: swapTeamPositions(positions.teamA) };
         } else {
@@ -1357,6 +1406,7 @@ export function computePlayerSkillProfiles(
       prof.clutchWinPct !== null && prof.rallyWinPct !== null
         ? prof.clutchWinPct - prof.rallyWinPct
         : null;
+    Object.assign(prof, computeObjectiveSluggingForEntries(slugEntries.get(prof.playerId) ?? []));
   }
 
   return profiles;

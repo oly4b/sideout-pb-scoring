@@ -14,6 +14,7 @@ import {
   getEffectiveTargetScore,
   isGamePoint,
   isUpsetMatch,
+  reconcileMatchRallies,
   recordRally,
   redoLastRally,
   startNextBo3Game,
@@ -510,6 +511,11 @@ describe('pickleballEngine', () => {
         gamePointsOwned: 0,
         gamePointsConverted: 0,
         tagCounts: { ace: 6, winner: 14, net: 15, out: 4, service_fault: 2 },
+        sluggingPct: 81.0,
+        directFinishCount: 20,
+        standardWinCount: 45,
+        totalBases: 85,
+        sluggingSampleSize: 105,
       },
       5
     );
@@ -988,5 +994,86 @@ describe('pickleballEngine', () => {
         },
       })
     ).toBe(11);
+  });
+
+  it('keeps Bo3 positions and server side synchronized across awaitingNextGame undo/redo and doubles rally parity', () => {
+    // 1. Bo3 doubles: Game 1 ends 5-0 (Team A swapped 5 times -> A2 right, A1 left)
+    let bo3 = createInitialLiveState({
+      gameType: 'doubles',
+      scoringMode: 'side_out',
+      targetScore: 5,
+      winByTwo: false,
+      bestOf: 3,
+      initialServingTeam: 'A',
+      teamAPlayers: ['A1', 'A2'],
+      teamBPlayers: ['B1', 'B2'],
+    });
+    for (let i = 0; i < 5; i++) bo3 = recordRally(bo3, 'A', 'm_bo3_pos');
+    expect(bo3.awaitingNextGame).toBe(true);
+    expect(bo3.positions.teamA).toEqual({ right: 'A2', left: 'A1' });
+
+    // Start Game 2 (Team B serves 0-0-2 from right) and record 1 rally in Game 2
+    bo3 = startNextBo3Game(bo3, ['A1', 'A2'], ['B1', 'B2']);
+    expect(getActiveServerSide(bo3)).toBe('right');
+    bo3 = recordRally(bo3, 'B', 'm_bo3_pos'); // 0-1-2, B1 swapped to left
+    expect(getActiveServerSide(bo3)).toBe('left');
+    expect(bo3.positions.teamB).toEqual({ right: 'B2', left: 'B1' });
+
+    // Undo Game 2's first rally -> returns to Game 1 awaitingNextGame with Game 1's ending positions intact
+    const backToG1 = undoLastRally(bo3, 'A', ['A1', 'A2'], ['B1', 'B2']);
+    expect(backToG1.currentGameNumber).toBe(1);
+    expect(backToG1.awaitingNextGame).toBe(true);
+    expect(backToG1.positions.teamA).toEqual({ right: 'A2', left: 'A1' });
+
+    // Redo restores Game 2's state and left-side parity
+    const redoneG2 = redoLastRally(backToG1);
+    expect(redoneG2.currentGameNumber).toBe(2);
+    expect(redoneG2.awaitingNextGame).toBe(false);
+    expect(redoneG2.positions.teamB).toEqual({ right: 'B2', left: 'B1' });
+    expect(getActiveServerSide(redoneG2)).toBe('left');
+
+    // 2. Doubles rally scoring parity + serve hold / return break analytics
+    let rallyState = createInitialLiveState({
+      gameType: 'doubles',
+      scoringMode: 'rally',
+      targetScore: 11,
+      winByTwo: true,
+      initialServingTeam: 'A',
+      teamAPlayers: ['A1', 'A2'],
+      teamBPlayers: ['B1', 'B2'],
+    });
+    rallyState = recordRally(rallyState, 'B', 'm_rally_parity'); // 0-1 side_out -> B serves from left (odd)
+    expect(rallyState.servingTeam).toBe('B');
+    expect(rallyState.serverNumber).toBe(1);
+    expect(rallyState.positions.teamB).toEqual({ right: 'B2', left: 'B1' });
+    expect(getActiveServerSide(rallyState)).toBe('left');
+    expect(getActiveServerPlayerId(rallyState)).toBe('B1');
+
+    rallyState = recordRally(rallyState, 'B', 'm_rally_parity'); // 0-2 point -> B serves from right (even)
+    expect(rallyState.positions.teamB).toEqual({ right: 'B1', left: 'B2' });
+    expect(getActiveServerSide(rallyState)).toBe('right');
+    expect(getActiveServerPlayerId(rallyState)).toBe('B1');
+
+    const analytics = computeMatchAnalytics({
+      scoring_mode: 'rally',
+      target_score: 11,
+      win_by_two: true,
+      winner_team: null,
+      duration_seconds: 60,
+      rallies: rallyState.rallies,
+    });
+    expect(analytics.teamA.servesTotal).toBe(1);
+    expect(analytics.teamA.serveWins).toBe(0);
+    expect(analytics.teamB.receiveWinPct).toBe(100);
+    expect(analytics.teamB.servesTotal).toBe(1);
+    expect(analytics.teamB.serveWinPct).toBe(100);
+
+    // 3. SSOT reconcileMatchRallies prefers live_state.rallies when ahead and merges DB metadata
+    const reconciled = reconcileMatchRallies({
+      rallies: rallyState.rallies.slice(0, 1).map((r) => ({ ...r, outcome_tag: 'winner' })),
+      live_state: rallyState,
+    });
+    expect(reconciled).toHaveLength(2);
+    expect(reconciled[0].outcome_tag).toBe('winner');
   });
 });

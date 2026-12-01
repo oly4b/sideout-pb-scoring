@@ -129,4 +129,62 @@ describe('ratingEngine', () => {
     expect(singlesRes.ratings.get('a2')!.gamesPlayed).toBe(0);
     expect(singlesRes.ratings.get('a2')!.rating).toBeNull();
   });
+
+  it('rewards upsets over higher-rated opponents more than narrow wins over lower-rated opponents', () => {
+    const players = ['fav', 'dog', 'f1', 'f2', 'f3', 'f4', 'f5'].map((id) => ({
+      id,
+      name: id,
+      skill_rating: null,
+      avatar_color: '#1D4ED8',
+      created_at: new Date().toISOString(),
+    }));
+    const mk = (id: string, sec: number, pA: string, pB: string, sA: number, sB: number): Match => ({
+      id,
+      session_id: null,
+      round_number: null,
+      court_number: null,
+      game_type: 'singles',
+      scoring_mode: 'side_out',
+      target_score: 11,
+      win_by_two: true,
+      status: 'completed',
+      team_a_name: pA,
+      team_b_name: pB,
+      team_a_score: sA,
+      team_b_score: sB,
+      winner_team: sA > sB ? 'A' : 'B',
+      started_at: new Date(1700000000000 + sec * 1000).toISOString(),
+      completed_at: new Date(1700000000000 + sec * 1000).toISOString(),
+      duration_seconds: 300,
+      participants: [
+        { match_id: id, player_id: pA, team: 'A', starting_side: 'right' },
+        { match_id: id, player_id: pB, team: 'B', starting_side: 'right' },
+      ],
+      rallies: [],
+      live_state: null,
+    });
+
+    // fav wins 5 dominant games, dog loses 5 dominant games
+    const warmup: Match[] = [
+      ...[1, 2, 3, 4, 5].map((i) => mk(`w_f${i}`, i, 'fav', `f${i}`, 11, 2)),
+      ...[1, 2, 3, 4, 5].map((i) => mk(`w_d${i}`, 10 + i, `f${i}`, 'dog', 11, 2)),
+    ];
+    const before = computeDuprRatings(players, warmup, 'singles').ratings;
+    const favBefore = before.get('fav')!.rating!;
+    const dogBefore = before.get('dog')!.rating!;
+    expect(favBefore).toBeGreaterThan(dogBefore);
+
+    // Narrow 11-9 win by heavy favorite -> underdog actually outperforms expected point share
+    const narrowFavWin = computeDuprRatings(
+      players,
+      [...warmup, mk('narrow', 30, 'fav', 'dog', 11, 9)],
+      'singles'
+    ).matchDeltas.get('narrow')!;
+    const upsetWin = computeDuprRatings(
+      players,
+      [...warmup, mk('upset', 30, 'dog', 'fav', 11, 5)],
+      'singles'
+    ).matchDeltas.get('upset')!;
+    expect(upsetWin.playerDeltas.dog).toBeGreaterThan(narrowFavWin.playerDeltas.fav);
+  });
 });

@@ -57,6 +57,17 @@ export interface RallyEvent {
   game_number?: 1 | 2 | 3;
   outcome_tag?: RallyOutcomeTag | null;
   outcome_player_id?: string | null;
+  delay_flag?: boolean | null;
+  cadence_note?: 'normal' | 'ball_retrieval' | 'timeout' | null;
+  rally_duration_ms?: number | null;
+}
+
+export interface ObjectiveSluggingStats {
+  sluggingPct: number | null;
+  directFinishCount: number;
+  standardWinCount: number;
+  totalBases: number;
+  sluggingSampleSize: number;
 }
 
 export interface Bo3GameResult {

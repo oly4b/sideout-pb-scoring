@@ -73,12 +73,16 @@ export function useLiveMatchSession({
 }: UseLiveMatchSessionOptions) {
   const [liveState, setLiveState] = useState<LiveGameState | null>(null);
   const [saving, setSaving] = useState(false);
+  const [isResyncing, setIsResyncing] = useState(false);
+  const [conflictNotice, setConflictNotice] = useState<string | null>(null);
+  const [lastSyncedVersion, setLastSyncedVersion] = useState(0);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [spectatorMode, setSpectatorMode] = useState(false);
   const [manualFlip, setManualFlip] = useState(false);
 
   const pendingSaveRef = useRef<PendingSave | null>(null);
   const inFlightSaveRef = useRef<Promise<void> | null>(null);
+  const isResyncingRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
   const baseVersionRef = useRef<number>(0);
 
@@ -87,6 +91,8 @@ export function useLiveMatchSession({
       setLiveState(null);
       setElapsedSeconds(0);
       setManualFlip(false);
+      setConflictNotice(null);
+      setLastSyncedVersion(0);
       return;
     }
 
@@ -107,7 +113,10 @@ export function useLiveMatchSession({
 
     setLiveState(hydrated);
     setManualFlip(false);
-    baseVersionRef.current = hydrated.version ?? hydrated.rallies.length;
+    setConflictNotice(null);
+    const initialVer = hydrated.version ?? hydrated.rallies.length;
+    baseVersionRef.current = initialVer;
+    setLastSyncedVersion(initialVer);
 
     const joinAsSpectator =
       !isScorekeeperForMatch(activeMatch.id) &&
@@ -149,16 +158,31 @@ export function useLiveMatchSession({
         (candidate.status === 'completed' && activeMatch.status !== 'completed')
       ) {
         baseVersionRef.current = remoteVersion;
+        setLastSyncedVersion(remoteVersion);
         if (candidate.live_state) setLiveState(candidate.live_state);
         onMatchUpdated(candidate);
       }
     };
 
     const syncFromRemote = async () => {
-      if (cancelled || inFlightSaveRef.current || pendingSaveRef.current) return;
+      if (
+        cancelled ||
+        isResyncingRef.current ||
+        inFlightSaveRef.current ||
+        pendingSaveRef.current
+      ) {
+        return;
+      }
       try {
         const fresh = await api.getMatch(activeMatch.id);
-        if (cancelled || inFlightSaveRef.current || pendingSaveRef.current) return;
+        if (
+          cancelled ||
+          isResyncingRef.current ||
+          inFlightSaveRef.current ||
+          pendingSaveRef.current
+        ) {
+          return;
+        }
         applyRemoteMatch(fresh, getLiveMatchVersion(fresh));
       } catch {
         // ignore transient polling errors
@@ -177,7 +201,14 @@ export function useLiveMatchSession({
               filter: `id=eq.${activeMatch.id}`,
             },
             (payload) => {
-              if (cancelled || inFlightSaveRef.current || pendingSaveRef.current) return;
+              if (
+                cancelled ||
+                isResyncingRef.current ||
+                inFlightSaveRef.current ||
+                pendingSaveRef.current
+              ) {
+                return;
+              }
               const row = payload.new as Partial<Match> | undefined;
               const remoteLive = row?.live_state as LiveGameState | null | undefined;
               if (remoteLive) {
@@ -241,23 +272,35 @@ export function useLiveMatchSession({
       rallies: next.rallies,
       expected_version: baseVersionRef.current,
     });
-    baseVersionRef.current = getLiveMatchVersion(updated);
+    const syncedVer = getLiveMatchVersion(updated);
+    baseVersionRef.current = syncedVer;
+    setLastSyncedVersion(syncedVer);
     onMatchUpdated(updated);
     return updated;
   };
 
   const handleSaveError = (err: unknown, fallbackMessage: string) => {
     if (err instanceof ConflictError && err.latestMatch) {
-      const latest = err.latestMatch;
-      pendingSaveRef.current = null;
-      baseVersionRef.current = getLiveMatchVersion(latest);
-      if (latest.live_state) setLiveState(latest.live_state);
-      onMatchUpdated(latest);
-      onNotify(
-        lang === 'ja'
-          ? '他の端末の最新スコアと同期しました'
-          : 'Synced latest score from another device'
-      );
+      isResyncingRef.current = true;
+      setIsResyncing(true);
+      try {
+        const latest = err.latestMatch;
+        pendingSaveRef.current = null;
+        const latestVer = getLiveMatchVersion(latest);
+        baseVersionRef.current = latestVer;
+        setLastSyncedVersion(latestVer);
+        if (latest.live_state) setLiveState(latest.live_state);
+        onMatchUpdated(latest);
+        const msg =
+          lang === 'ja'
+            ? '他の端末の最新スコアと同期しました'
+            : 'Synced latest score from another device';
+        setConflictNotice(msg);
+        onNotify(msg);
+      } finally {
+        isResyncingRef.current = false;
+        setIsResyncing(false);
+      }
       return;
     }
     onNotify(err instanceof Error ? err.message : fallbackMessage);
@@ -359,6 +402,10 @@ export function useLiveMatchSession({
     liveState,
     setLiveState,
     saving,
+    isResyncing,
+    conflictNotice,
+    clearConflictNotice: () => setConflictNotice(null),
+    lastSyncedVersion,
     elapsedSeconds,
     spectatorMode,
     setSpectatorMode,

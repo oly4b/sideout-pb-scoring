@@ -99,14 +99,19 @@ export function computeDuprRatings(
 
     const expectedA = 1 / (1 + Math.pow(10, -(teamARating - teamBRating) / SCALE_FACTOR));
     const expectedB = 1 - expectedA;
+    // Context-aware expected point share scales with opponent rating differential
+    const expectedPointShareA = 0.5 + 0.35 * (expectedA - 0.5);
+    const expectedPointShareB = 1 - expectedPointShareA;
 
     const totalPoints = Math.max(1, m.team_a_score + m.team_b_score);
     const winA = m.winner_team === 'A' ? 1 : 0;
     const winB = m.winner_team === 'B' ? 1 : 0;
 
-    // DUPR-style blend: 55% match outcome + 45% point-share performance
-    const actualA = 0.55 * winA + 0.45 * (m.team_a_score / totalPoints);
-    const actualB = 0.55 * winB + 0.45 * (m.team_b_score / totalPoints);
+    // DUPR-style context-aware blend: 55% win surprise + 45% point-share surprise
+    const perfDeltaA =
+      0.55 * (winA - expectedA) + 0.45 * (m.team_a_score / totalPoints - expectedPointShareA);
+    const perfDeltaB =
+      0.55 * (winB - expectedB) + 0.45 * (m.team_b_score / totalPoints - expectedPointShareB);
 
     const playerDeltas: Record<string, number> = {};
     let sumDeltaA = 0;
@@ -122,7 +127,7 @@ export function computeDuprRatings(
       };
       const k = getKFactor(state.gamesPlayed);
       const prev = internalRatings.get(id) ?? courtFallback;
-      const delta = round2(k * (actualA - expectedA));
+      const delta = round2(k * perfDeltaA);
       const nextInternal = clampRating(prev + delta);
       const actualDelta = round2(nextInternal - prev);
       const nextGames = state.gamesPlayed + 1;
@@ -149,7 +154,7 @@ export function computeDuprRatings(
       };
       const k = getKFactor(state.gamesPlayed);
       const prev = internalRatings.get(id) ?? courtFallback;
-      const delta = round2(k * (actualB - expectedB));
+      const delta = round2(k * perfDeltaB);
       const nextInternal = clampRating(prev + delta);
       const actualDelta = round2(nextInternal - prev);
       const nextGames = state.gamesPlayed + 1;

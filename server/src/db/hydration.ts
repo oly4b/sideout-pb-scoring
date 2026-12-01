@@ -1,3 +1,4 @@
+import { reconcileMatchRallies } from '../../../shared/pickleballEngine';
 import type { Match, MatchParticipant, RallyEvent, Session, SessionPlayer } from '../../../shared/types';
 
 function groupByKey<T>(items: T[], getKey: (item: T) => string): Map<string, T[]> {
@@ -38,11 +39,14 @@ export function hydrateMatches(
 ): Match[] {
   const partsByMatch = groupByKey(participants, (p) => p.match_id);
   const ralliesByMatch = groupByKey(rallies, (r) => r.match_id);
-  const hydrated = matchRows.map((m) => ({
-    ...m,
-    participants: partsByMatch.get(m.id) ?? [],
-    rallies: ralliesByMatch.get(m.id) ?? [],
-  }));
+  const hydrated = matchRows.map((m) => {
+    const rawRallies = ralliesByMatch.get(m.id) ?? [];
+    return {
+      ...m,
+      participants: partsByMatch.get(m.id) ?? [],
+      rallies: reconcileMatchRallies({ rallies: rawRallies, live_state: m.live_state }),
+    };
+  });
   if (!playerId) return hydrated;
   return hydrated.filter((m) => m.participants.some((p) => p.player_id === playerId));
 }

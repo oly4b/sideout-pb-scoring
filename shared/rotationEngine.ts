@@ -143,7 +143,8 @@ export function generateNextRound(params: {
         playerIds,
         numCourts,
         params.nextRoundNumber,
-        gamesPlayed
+        gamesPlayed,
+        partnerCounts
       );
     }
   }
@@ -160,8 +161,13 @@ export function generateNextRound(params: {
   }
 
   // Rotating Partners / Open Play / Singles logic
-  // 1. Select the (numCourts * playersPerCourt) players who have played fewest games / sat out most recently
+  // 1. Prioritize players who sat out last round to prevent consecutive sit-outs, then fewest games
   const sortedForPlay = [...playerIds].sort((a, b) => {
+    if (params.nextRoundNumber > 1) {
+      const aSatLast = (lastRoundPlayed.get(a) ?? 0) < params.nextRoundNumber - 1 ? 1 : 0;
+      const bSatLast = (lastRoundPlayed.get(b) ?? 0) < params.nextRoundNumber - 1 ? 1 : 0;
+      if (bSatLast !== aSatLast) return bSatLast - aSatLast;
+    }
     const gDiff = (gamesPlayed.get(a) ?? 0) - (gamesPlayed.get(b) ?? 0);
     if (gDiff !== 0) return gDiff;
     const rDiff = (lastRoundPlayed.get(a) ?? 0) - (lastRoundPlayed.get(b) ?? 0);
@@ -198,7 +204,8 @@ function generateKingOfCourtRound(
   allPlayerIds: string[],
   numCourts: number,
   nextRoundNumber: number,
-  gamesPlayed: Map<string, number>
+  gamesPlayed: Map<string, number>,
+  partnerCounts: Map<string, number>
 ): RoundProposal {
   const activeSet = new Set(allPlayerIds);
   const prevPlayingSet = new Set<string>();
@@ -253,11 +260,36 @@ function generateKingOfCourtRound(
   for (let c = 0; c < numCourts; c++) {
     const players = courtBuckets[c].slice(0, 4);
     if (players.length === 4) {
-      // Split partners on King of the Court so winners face each other with new partners!
+      // Pick the partner split with fewest repeat partnerships (defaulting to [0,2] vs [1,3])
+      const candidates: Array<[[string, string], [string, string]]> = [
+        [
+          [players[0], players[2]],
+          [players[1], players[3]],
+        ],
+        [
+          [players[0], players[3]],
+          [players[1], players[2]],
+        ],
+        [
+          [players[0], players[1]],
+          [players[2], players[3]],
+        ],
+      ];
+      let best = candidates[0];
+      let bestCost = Infinity;
+      for (const [tA, tB] of candidates) {
+        const cost =
+          (partnerCounts.get(pairKey(tA[0], tA[1])) ?? 0) +
+          (partnerCounts.get(pairKey(tB[0], tB[1])) ?? 0);
+        if (cost < bestCost) {
+          bestCost = cost;
+          best = [tA, tB];
+        }
+      }
       matches.push({
         court_number: c + 1,
-        teamA: [players[0], players[2]],
-        teamB: [players[1], players[3]],
+        teamA: best[0],
+        teamB: best[1],
       });
     }
   }
@@ -569,6 +601,24 @@ function computeSeededTournamentState(params: {
     (m) => m.status === 'completed' && m.winner_team !== null
   );
 
+  // Track head-to-head results between pairs of teams for RR tie-breaking;
+  // unplayed/forfeited (winner_team === null) and BYE rounds are excluded from wins and point diff.
+  const h2h = new Map<string, Map<string, { wins: number; diff: number }>>();
+  const recordH2h = (winnerKey: string, loserKey: string, margin: number) => {
+    const wMap = h2h.get(winnerKey) ?? new Map<string, { wins: number; diff: number }>();
+    const wRec = wMap.get(loserKey) ?? { wins: 0, diff: 0 };
+    wRec.wins += 1;
+    wRec.diff += margin;
+    wMap.set(loserKey, wRec);
+    h2h.set(winnerKey, wMap);
+
+    const lMap = h2h.get(loserKey) ?? new Map<string, { wins: number; diff: number }>();
+    const lRec = lMap.get(winnerKey) ?? { wins: 0, diff: 0 };
+    lRec.diff -= margin;
+    lMap.set(winnerKey, lRec);
+    h2h.set(loserKey, lMap);
+  };
+
   for (const m of completed) {
     if ((m.round_number ?? 1) > rrRoundsCount) continue;
     const keyA = teamKey(m.participants.filter((p) => p.team === 'A').map((p) => p.player_id));
@@ -582,17 +632,24 @@ function computeSeededTournamentState(params: {
     tB.rrPointsFor += m.team_b_score;
     tB.rrPointsAgainst += m.team_a_score;
 
+    const margin = Math.abs(m.team_a_score - m.team_b_score);
     if (m.winner_team === 'A') {
       tA.rrWins += 1;
       tB.rrLosses += 1;
+      recordH2h(keyA, keyB, margin);
     } else {
       tB.rrWins += 1;
       tA.rrLosses += 1;
+      recordH2h(keyB, keyA, margin);
     }
   }
 
   const seeded = [...byKey.values()].sort((a, b) => {
     if (b.rrWins !== a.rrWins) return b.rrWins - a.rrWins;
+    const h2hA = h2h.get(a.key)?.get(b.key);
+    const h2hB = h2h.get(b.key)?.get(a.key);
+    if (h2hA && h2hB && h2hB.wins !== h2hA.wins) return h2hB.wins - h2hA.wins;
+    if (h2hA && h2hB && h2hB.diff !== h2hA.diff) return h2hB.diff - h2hA.diff;
     const diffA = a.rrPointsFor - a.rrPointsAgainst;
     const diffB = b.rrPointsFor - b.rrPointsAgainst;
     if (diffB !== diffA) return diffB - diffA;

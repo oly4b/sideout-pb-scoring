@@ -448,4 +448,103 @@ describe('rotationEngine', () => {
     });
     expect(bracketStandings.map((s) => s.player_id)).toEqual(['p2', 'p1', 'p3', 'p4']);
   });
+
+  it('breaks Round Robin ties by head-to-head record and prevents consecutive sit-outs on 5-player doubles', () => {
+    const players = makePlayers(5);
+    const prevMatches: Match[] = [];
+    const satOutHistory: string[] = [];
+
+    for (let r = 1; r <= 4; r++) {
+      const prop = generateNextRound({
+        format: 'rotating_partners',
+        courtsCount: 1,
+        sessionPlayers: players,
+        previousMatches: prevMatches,
+        nextRoundNumber: r,
+      });
+      expect(prop.sitting_out).toHaveLength(1);
+      if (satOutHistory.length > 0) {
+        expect(prop.sitting_out[0]).not.toBe(satOutHistory[satOutHistory.length - 1]);
+      }
+      satOutHistory.push(prop.sitting_out[0]);
+      prevMatches.push({
+        id: `rp_${r}`,
+        session_id: 's_fair',
+        round_number: r,
+        court_number: 1,
+        game_type: 'doubles',
+        scoring_mode: 'side_out',
+        target_score: 11,
+        win_by_two: true,
+        status: 'completed',
+        team_a_name: 'A',
+        team_b_name: 'B',
+        team_a_score: 11,
+        team_b_score: 7,
+        winner_team: 'A',
+        started_at: new Date().toISOString(),
+        completed_at: new Date().toISOString(),
+        duration_seconds: 300,
+        participants: [
+          ...prop.matches[0].teamA.map((pid) => ({
+            match_id: `rp_${r}`,
+            player_id: pid,
+            team: 'A' as const,
+            starting_side: 'right' as const,
+          })),
+          ...prop.matches[0].teamB.map((pid) => ({
+            match_id: `rp_${r}`,
+            player_id: pid,
+            team: 'B' as const,
+            starting_side: 'right' as const,
+          })),
+        ],
+        rallies: [],
+        live_state: null,
+      });
+    }
+
+    const tPlayers = makePlayers(4);
+    const mkRR = (id: string, round: number, a: string, b: string, sa: number, sb: number): Match => ({
+      id,
+      session_id: 's_h2h',
+      round_number: round,
+      court_number: 1,
+      game_type: 'singles',
+      scoring_mode: 'side_out',
+      target_score: 11,
+      win_by_two: true,
+      status: 'completed',
+      team_a_name: a,
+      team_b_name: b,
+      team_a_score: sa,
+      team_b_score: sb,
+      winner_team: sa > sb ? 'A' : 'B',
+      started_at: new Date().toISOString(),
+      completed_at: new Date().toISOString(),
+      duration_seconds: 300,
+      participants: [
+        { match_id: id, player_id: a, team: 'A', starting_side: 'right' },
+        { match_id: id, player_id: b, team: 'B', starting_side: 'right' },
+      ],
+      rallies: [],
+      live_state: null,
+    });
+    const rrMatches = [
+      mkRR('m1', 1, 'p1', 'p2', 9, 11), // p2 beats p1
+      mkRR('m2', 1, 'p3', 'p4', 5, 11), // p4 beats p3
+      mkRR('m3', 2, 'p1', 'p3', 11, 2), // p1 +7
+      mkRR('m4', 2, 'p2', 'p4', 11, 9), // p2 +4
+      mkRR('m5', 3, 'p1', 'p4', 11, 2), // p1 +16 total
+      mkRR('m6', 3, 'p2', 'p3', 9, 11), // p2 +2 total (both 2-1, p2 wins H2H)
+    ];
+    const status = getTournamentStatus({
+      format: 'singles_tournament',
+      sessionPlayers: tPlayers,
+      previousMatches: rrMatches,
+      currentRound: 3,
+    });
+    expect(status.teams[0].members).toEqual(['p2']);
+    expect(status.teams[1].members).toEqual(['p1']);
+  });
 });

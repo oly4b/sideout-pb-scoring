@@ -486,15 +486,9 @@ export function PlayersView({
                     {selectedSkill.serveWinPct !== null ? `${selectedSkill.serveWinPct}%` : '—'}
                   </div>
                   <div style={{ fontSize: '0.72rem', color: 'var(--ink-secondary)' }}>
-                    {selectedSkill.ptsPerServiceTurn !== null
-                      ? `${selectedSkill.ptsPerServiceTurn} ${lang === 'ja' ? '点/回' : 'pts/turn'}`
-                      : `${selectedSkill.serveWins}/${selectedSkill.servesTotal}`}
+                    {selectedSkill.serveWins}/{selectedSkill.servesTotal}{' '}
+                    {lang === 'ja' ? 'サーブ' : 'serves'}
                   </div>
-                  {selectedSkill.serveWinPct !== null && (
-                    <div style={{ height: 4, borderRadius: 999, background: 'rgba(148, 163, 184, 0.18)', overflow: 'hidden', marginTop: 2 }}>
-                      <div style={{ width: `${selectedSkill.serveWinPct}%`, height: '100%', background: 'var(--team-a)' }} />
-                    </div>
-                  )}
                 </div>
 
                 <div className="stat-card" style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -508,11 +502,6 @@ export function PlayersView({
                     {selectedSkill.receiveWins}/{selectedSkill.receiveRallies}{' '}
                     {lang === 'ja' ? 'ブレイク' : 'breaks'}
                   </div>
-                  {selectedSkill.receiveWinPct !== null && (
-                    <div style={{ height: 4, borderRadius: 999, background: 'rgba(148, 163, 184, 0.18)', overflow: 'hidden', marginTop: 2 }}>
-                      <div style={{ width: `${selectedSkill.receiveWinPct}%`, height: '100%', background: 'var(--sky-accent)' }} />
-                    </div>
-                  )}
                 </div>
 
                 <div className="stat-card" style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -534,7 +523,7 @@ export function PlayersView({
                     {lang === 'ja' ? 'クラッチ' : 'Clutch'}
                   </div>
                   <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
-                    <span style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--team-b)' }}>
+                    <span style={{ fontSize: '1.15rem', fontWeight: 800, color: '#fbbf24' }}>
                       {selectedSkill.clutchWinPct !== null ? `${selectedSkill.clutchWinPct}%` : '—'}
                     </span>
                     {selectedSkill.clutchDelta !== null && selectedSkill.clutchDelta !== 0 && (
@@ -564,12 +553,27 @@ export function PlayersView({
                       ? `接戦 ${selectedSkill.clutchWins}/${selectedSkill.clutchRallies}`
                       : `${selectedSkill.clutchWins}/${selectedSkill.clutchRallies} tight`}
                   </div>
-                  {selectedSkill.clutchWinPct !== null && (
-                    <div style={{ height: 4, borderRadius: 999, background: 'rgba(148, 163, 184, 0.18)', overflow: 'hidden', marginTop: 2 }}>
-                      <div style={{ width: `${selectedSkill.clutchWinPct}%`, height: '100%', background: 'var(--team-b)' }} />
-                    </div>
-                  )}
                 </div>
+
+                {selectedSkill.ralliesWon > 0 && (() => {
+                  const winnerRate = Math.round(
+                    (selectedSkill.directFinishCount / selectedSkill.ralliesWon) * 100
+                  );
+                  return (
+                    <div className="stat-card" style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <div style={{ fontSize: '0.72rem', color: 'var(--ink-muted)', fontWeight: 700 }}>
+                        {lang === 'ja' ? 'ウィナー率' : 'Winner Rate'}
+                      </div>
+                      <div style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--optic-lime)' }}>
+                        {winnerRate}%
+                      </div>
+                      <div style={{ fontSize: '0.72rem', color: 'var(--ink-secondary)' }}>
+                        {selectedSkill.directFinishCount}/{selectedSkill.ralliesWon}{' '}
+                        {lang === 'ja' ? '勝' : 'wins'}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {selectedAttributes?.unlocked && selectedAttributes.axes.consistency !== null && (
                   <div className="stat-card" style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -581,9 +585,6 @@ export function PlayersView({
                     </div>
                     <div style={{ fontSize: '0.72rem', color: 'var(--ink-secondary)' }}>
                       {lang === 'ja' ? 'ノーミス率' : 'Clean rally rate'}
-                    </div>
-                    <div style={{ height: 4, borderRadius: 999, background: 'rgba(148, 163, 184, 0.18)', overflow: 'hidden', marginTop: 2 }}>
-                      <div style={{ width: `${selectedAttributes.axes.consistency}%`, height: '100%', background: 'var(--brand-emerald)' }} />
                     </div>
                   </div>
                 )}

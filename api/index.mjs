@@ -51,11 +51,13 @@ function computeDuprRatings(players, matches, gameType) {
     const teamBRating = teamBIds.reduce((sum, id) => sum + getEffective(id), 0) / teamBIds.length;
     const expectedA = 1 / (1 + Math.pow(10, -(teamARating - teamBRating) / SCALE_FACTOR));
     const expectedB = 1 - expectedA;
+    const expectedPointShareA = 0.5 + 0.35 * (expectedA - 0.5);
+    const expectedPointShareB = 1 - expectedPointShareA;
     const totalPoints = Math.max(1, m.team_a_score + m.team_b_score);
     const winA = m.winner_team === "A" ? 1 : 0;
     const winB = m.winner_team === "B" ? 1 : 0;
-    const actualA = 0.55 * winA + 0.45 * (m.team_a_score / totalPoints);
-    const actualB = 0.55 * winB + 0.45 * (m.team_b_score / totalPoints);
+    const perfDeltaA = 0.55 * (winA - expectedA) + 0.45 * (m.team_a_score / totalPoints - expectedPointShareA);
+    const perfDeltaB = 0.55 * (winB - expectedB) + 0.45 * (m.team_b_score / totalPoints - expectedPointShareB);
     const playerDeltas = {};
     let sumDeltaA = 0;
     let sumDeltaB = 0;
@@ -69,7 +71,7 @@ function computeDuprRatings(players, matches, gameType) {
       };
       const k = getKFactor(state.gamesPlayed);
       const prev = internalRatings.get(id) ?? courtFallback;
-      const delta = round2(k * (actualA - expectedA));
+      const delta = round2(k * perfDeltaA);
       const nextInternal = clampRating(prev + delta);
       const actualDelta = round2(nextInternal - prev);
       const nextGames = state.gamesPlayed + 1;
@@ -95,7 +97,7 @@ function computeDuprRatings(players, matches, gameType) {
       };
       const k = getKFactor(state.gamesPlayed);
       const prev = internalRatings.get(id) ?? courtFallback;
-      const delta = round2(k * (actualB - expectedB));
+      const delta = round2(k * perfDeltaB);
       const nextInternal = clampRating(prev + delta);
       const actualDelta = round2(nextInternal - prev);
       const nextGames = state.gamesPlayed + 1;
@@ -123,6 +125,122 @@ function computeSeparateDuprRatings(players, matches) {
   return {
     doubles: computeDuprRatings(players, matches, "doubles"),
     singles: computeDuprRatings(players, matches, "singles")
+  };
+}
+
+// shared/statsEngine.ts
+function computeStandings(players, matches) {
+  const { doubles, singles } = computeSeparateDuprRatings(players, matches);
+  const completed = matches.filter((m) => m.status === "completed" && m.winner_team !== null).sort((a, b) => {
+    const tA = new Date(a.completed_at ?? a.started_at).getTime();
+    const tB = new Date(b.completed_at ?? b.started_at).getTime();
+    return tA - tB;
+  });
+  const statsMap = /* @__PURE__ */ new Map();
+  for (const p of players) {
+    const d = doubles.ratings.get(p.id);
+    const s = singles.ratings.get(p.id);
+    statsMap.set(p.id, {
+      player_id: p.id,
+      name: p.name,
+      avatar_color: p.avatar_color,
+      skill_rating: d?.rating ?? s?.rating ?? null,
+      rating_delta: d?.lastDelta ?? s?.lastDelta ?? null,
+      doubles_rating: d?.rating ?? null,
+      doubles_delta: d?.lastDelta ?? null,
+      doubles_wins: d?.wins ?? 0,
+      doubles_losses: d?.losses ?? 0,
+      singles_rating: s?.rating ?? null,
+      singles_delta: s?.lastDelta ?? null,
+      singles_wins: s?.wins ?? 0,
+      singles_losses: s?.losses ?? 0,
+      games_played: 0,
+      wins: 0,
+      losses: 0,
+      win_pct: 0,
+      points_for: 0,
+      points_against: 0,
+      point_diff: 0,
+      streak: 0
+    });
+  }
+  for (const m of completed) {
+    for (const part of m.participants) {
+      const s = statsMap.get(part.player_id);
+      if (!s) continue;
+      const won = m.winner_team === part.team;
+      const pf = part.team === "A" ? m.team_a_score : m.team_b_score;
+      const pa = part.team === "A" ? m.team_b_score : m.team_a_score;
+      s.games_played += 1;
+      if (won) {
+        s.wins += 1;
+        s.streak = s.streak >= 0 ? s.streak + 1 : 1;
+      } else {
+        s.losses += 1;
+        s.streak = s.streak <= 0 ? s.streak - 1 : -1;
+      }
+      s.points_for += pf;
+      s.points_against += pa;
+      s.point_diff = s.points_for - s.points_against;
+      s.win_pct = s.games_played > 0 ? Math.round(s.wins / s.games_played * 1e3) / 10 : 0;
+    }
+  }
+  return Array.from(statsMap.values()).sort((a, b) => {
+    if (b.wins !== a.wins) return b.wins - a.wins;
+    if (b.win_pct !== a.win_pct) return b.win_pct - a.win_pct;
+    if (b.point_diff !== a.point_diff) return b.point_diff - a.point_diff;
+    return b.points_for - a.points_for;
+  });
+}
+function computePlayerDetailStats(playerId, players, matches) {
+  const playerMap = new Map(players.map((p) => [p.id, p]));
+  const standings = computeStandings(players, matches);
+  const base = standings.find((s) => s.player_id === playerId);
+  if (!base) return null;
+  const teammateMap = /* @__PURE__ */ new Map();
+  const opponentMap = /* @__PURE__ */ new Map();
+  const playerMatches = matches.filter((m) => m.participants.some((p) => p.player_id === playerId)).sort((a, b) => {
+    const tA = new Date(a.completed_at ?? a.started_at).getTime();
+    const tB = new Date(b.completed_at ?? b.started_at).getTime();
+    return tB - tA;
+  });
+  for (const m of playerMatches) {
+    if (m.status !== "completed" || !m.winner_team) continue;
+    const myPart = m.participants.find((p) => p.player_id === playerId);
+    if (!myPart) continue;
+    const won = m.winner_team === myPart.team;
+    const pf = myPart.team === "A" ? m.team_a_score : m.team_b_score;
+    const pa = myPart.team === "A" ? m.team_b_score : m.team_a_score;
+    const diff = pf - pa;
+    for (const other of m.participants) {
+      if (other.player_id === playerId) continue;
+      const otherPlayer = playerMap.get(other.player_id);
+      if (!otherPlayer) continue;
+      const targetMap = other.team === myPart.team ? teammateMap : opponentMap;
+      const rec = targetMap.get(other.player_id) ?? {
+        other_player_id: other.player_id,
+        other_name: otherPlayer.name,
+        other_color: otherPlayer.avatar_color,
+        games: 0,
+        wins: 0,
+        losses: 0,
+        win_pct: 0,
+        point_diff: 0
+      };
+      rec.games += 1;
+      if (won) rec.wins += 1;
+      else rec.losses += 1;
+      rec.point_diff += diff;
+      rec.win_pct = Math.round(rec.wins / rec.games * 1e3) / 10;
+      targetMap.set(other.player_id, rec);
+    }
+  }
+  const sortPairs = (a, b) => b.games !== a.games ? b.games - a.games : b.win_pct - a.win_pct;
+  return {
+    ...base,
+    teammates: Array.from(teammateMap.values()).sort(sortPairs),
+    opponents: Array.from(opponentMap.values()).sort(sortPairs),
+    recent_matches: playerMatches.slice(0, 15)
   };
 }
 
@@ -269,7 +387,7 @@ function formatScoreCallout(state) {
 }
 function getActiveServerSide(state) {
   const servingScore = state.servingTeam === "A" ? state.teamAScore : state.teamBScore;
-  if (state.gameType === "singles") {
+  if (state.gameType === "singles" || state.scoringMode === "rally") {
     return servingScore % 2 === 0 ? "right" : "left";
   }
   return deriveDoublesServerSide(state);
@@ -278,9 +396,10 @@ function deriveDoublesServerSide(state) {
   let pointsThisPossession = 0;
   let server1Points = 0;
   let sawServerChange = false;
+  const activeGame = state.currentGameNumber ?? 1;
   for (let i = state.rallies.length - 1; i >= 0; i--) {
     const ev = state.rallies[i];
-    if (ev.event_type === "side_out") {
+    if ((ev.game_number ?? 1) !== activeGame || ev.event_type === "side_out") {
       break;
     }
     if (ev.event_type === "server_change") {
@@ -371,17 +490,16 @@ function recordRally(state, rallyWinner, matchId) {
   } else {
     if (rallyWinner === "A") {
       teamAScore += 1;
+      if (state.gameType === "doubles") {
+        positions.teamA = swapTeamPositions(positions.teamA);
+      }
     } else {
       teamBScore += 1;
+      if (state.gameType === "doubles") {
+        positions.teamB = swapTeamPositions(positions.teamB);
+      }
     }
     if (rallyWinner === state.servingTeam) {
-      if (state.gameType === "doubles") {
-        if (rallyWinner === "A") {
-          positions.teamA = swapTeamPositions(positions.teamA);
-        } else {
-          positions.teamB = swapTeamPositions(positions.teamB);
-        }
-      }
       eventType = "point";
     } else {
       servingTeam = rallyWinner;
@@ -487,6 +605,34 @@ function buildTeamDisplayName(members, fallbacks) {
   }
   return `${first(members[0], fallbacks[0])} & ${first(members[1], fallbacks[1])}`;
 }
+function reconcileMatchRallies(match) {
+  const dbRallies = match.rallies ?? [];
+  const liveRallies = match.live_state?.rallies;
+  if (!liveRallies) return dbRallies;
+  if (liveRallies.length === 0 && dbRallies.length === 0) return [];
+  const dbBySeq = new Map(dbRallies.map((r) => [r.seq, r]));
+  const liveBySeq = new Map(liveRallies.map((r) => [r.seq, r]));
+  const base = match.live_state && liveRallies.length >= dbRallies.length ? liveRallies : dbRallies;
+  return base.map((r) => {
+    const db = dbBySeq.get(r.seq);
+    const lr = liveBySeq.get(r.seq);
+    return {
+      ...db,
+      ...lr,
+      ...r,
+      outcome_tag: r.outcome_tag ?? lr?.outcome_tag ?? db?.outcome_tag ?? null,
+      outcome_player_id: r.outcome_player_id ?? lr?.outcome_player_id ?? db?.outcome_player_id ?? null,
+      positions: r.positions ?? lr?.positions ?? db?.positions ?? null,
+      serving_player_id: r.serving_player_id ?? lr?.serving_player_id ?? db?.serving_player_id ?? null,
+      receiving_player_id: r.receiving_player_id ?? lr?.receiving_player_id ?? db?.receiving_player_id ?? null,
+      serving_side: r.serving_side ?? lr?.serving_side ?? db?.serving_side ?? null,
+      game_number: r.game_number ?? lr?.game_number ?? db?.game_number,
+      delay_flag: r.delay_flag ?? lr?.delay_flag ?? db?.delay_flag ?? null,
+      cadence_note: r.cadence_note ?? lr?.cadence_note ?? db?.cadence_note ?? null,
+      rally_duration_ms: r.rally_duration_ms ?? lr?.rally_duration_ms ?? db?.rally_duration_ms ?? null
+    };
+  });
+}
 
 // shared/rotationEngine.ts
 function isSinglesSessionFormat(format) {
@@ -565,7 +711,8 @@ function generateNextRound(params) {
         playerIds,
         numCourts,
         params.nextRoundNumber,
-        gamesPlayed
+        gamesPlayed,
+        partnerCounts
       );
     }
   }
@@ -579,6 +726,11 @@ function generateNextRound(params) {
     );
   }
   const sortedForPlay = [...playerIds].sort((a, b) => {
+    if (params.nextRoundNumber > 1) {
+      const aSatLast = (lastRoundPlayed.get(a) ?? 0) < params.nextRoundNumber - 1 ? 1 : 0;
+      const bSatLast = (lastRoundPlayed.get(b) ?? 0) < params.nextRoundNumber - 1 ? 1 : 0;
+      if (bSatLast !== aSatLast) return bSatLast - aSatLast;
+    }
     const gDiff = (gamesPlayed.get(a) ?? 0) - (gamesPlayed.get(b) ?? 0);
     if (gDiff !== 0) return gDiff;
     const rDiff = (lastRoundPlayed.get(a) ?? 0) - (lastRoundPlayed.get(b) ?? 0);
@@ -602,7 +754,7 @@ function generateNextRound(params) {
     sitting_out: sittingOut
   };
 }
-function generateKingOfCourtRound(prevRoundMatches, allPlayerIds, numCourts, nextRoundNumber, gamesPlayed) {
+function generateKingOfCourtRound(prevRoundMatches, allPlayerIds, numCourts, nextRoundNumber, gamesPlayed, partnerCounts) {
   const activeSet = new Set(allPlayerIds);
   const prevPlayingSet = /* @__PURE__ */ new Set();
   const courtBuckets = Array.from({ length: numCourts }, () => []);
@@ -636,10 +788,33 @@ function generateKingOfCourtRound(prevRoundMatches, allPlayerIds, numCourts, nex
   for (let c = 0; c < numCourts; c++) {
     const players = courtBuckets[c].slice(0, 4);
     if (players.length === 4) {
+      const candidates = [
+        [
+          [players[0], players[2]],
+          [players[1], players[3]]
+        ],
+        [
+          [players[0], players[3]],
+          [players[1], players[2]]
+        ],
+        [
+          [players[0], players[1]],
+          [players[2], players[3]]
+        ]
+      ];
+      let best = candidates[0];
+      let bestCost = Infinity;
+      for (const [tA, tB] of candidates) {
+        const cost = (partnerCounts.get(pairKey(tA[0], tA[1])) ?? 0) + (partnerCounts.get(pairKey(tB[0], tB[1])) ?? 0);
+        if (cost < bestCost) {
+          bestCost = cost;
+          best = [tA, tB];
+        }
+      }
       matches.push({
         court_number: c + 1,
-        teamA: [players[0], players[2]],
-        teamB: [players[1], players[3]]
+        teamA: best[0],
+        teamB: best[1]
       });
     }
   }
@@ -874,6 +1049,20 @@ function computeSeededTournamentState(params) {
   const completed = params.previousMatches.filter(
     (m) => m.status === "completed" && m.winner_team !== null
   );
+  const h2h = /* @__PURE__ */ new Map();
+  const recordH2h = (winnerKey, loserKey, margin) => {
+    const wMap = h2h.get(winnerKey) ?? /* @__PURE__ */ new Map();
+    const wRec = wMap.get(loserKey) ?? { wins: 0, diff: 0 };
+    wRec.wins += 1;
+    wRec.diff += margin;
+    wMap.set(loserKey, wRec);
+    h2h.set(winnerKey, wMap);
+    const lMap = h2h.get(loserKey) ?? /* @__PURE__ */ new Map();
+    const lRec = lMap.get(winnerKey) ?? { wins: 0, diff: 0 };
+    lRec.diff -= margin;
+    lMap.set(winnerKey, lRec);
+    h2h.set(loserKey, lMap);
+  };
   for (const m of completed) {
     if ((m.round_number ?? 1) > rrRoundsCount) continue;
     const keyA = teamKey(m.participants.filter((p) => p.team === "A").map((p) => p.player_id));
@@ -885,16 +1074,23 @@ function computeSeededTournamentState(params) {
     tA.rrPointsAgainst += m.team_b_score;
     tB.rrPointsFor += m.team_b_score;
     tB.rrPointsAgainst += m.team_a_score;
+    const margin = Math.abs(m.team_a_score - m.team_b_score);
     if (m.winner_team === "A") {
       tA.rrWins += 1;
       tB.rrLosses += 1;
+      recordH2h(keyA, keyB, margin);
     } else {
       tB.rrWins += 1;
       tA.rrLosses += 1;
+      recordH2h(keyB, keyA, margin);
     }
   }
   const seeded = [...byKey.values()].sort((a, b) => {
     if (b.rrWins !== a.rrWins) return b.rrWins - a.rrWins;
+    const h2hA = h2h.get(a.key)?.get(b.key);
+    const h2hB = h2h.get(b.key)?.get(a.key);
+    if (h2hA && h2hB && h2hB.wins !== h2hA.wins) return h2hB.wins - h2hA.wins;
+    if (h2hA && h2hB && h2hB.diff !== h2hA.diff) return h2hB.diff - h2hA.diff;
     const diffA = a.rrPointsFor - a.rrPointsAgainst;
     const diffB = b.rrPointsFor - b.rrPointsAgainst;
     if (diffB !== diffA) return diffB - diffA;
@@ -1033,122 +1229,6 @@ function generateTournamentRound(params) {
     round_number: params.nextRoundNumber,
     matches,
     sitting_out: Array.from(new Set(sittingOut))
-  };
-}
-
-// shared/statsEngine.ts
-function computeStandings(players, matches) {
-  const { doubles, singles } = computeSeparateDuprRatings(players, matches);
-  const completed = matches.filter((m) => m.status === "completed" && m.winner_team !== null).sort((a, b) => {
-    const tA = new Date(a.completed_at ?? a.started_at).getTime();
-    const tB = new Date(b.completed_at ?? b.started_at).getTime();
-    return tA - tB;
-  });
-  const statsMap = /* @__PURE__ */ new Map();
-  for (const p of players) {
-    const d = doubles.ratings.get(p.id);
-    const s = singles.ratings.get(p.id);
-    statsMap.set(p.id, {
-      player_id: p.id,
-      name: p.name,
-      avatar_color: p.avatar_color,
-      skill_rating: d?.rating ?? s?.rating ?? null,
-      rating_delta: d?.lastDelta ?? s?.lastDelta ?? null,
-      doubles_rating: d?.rating ?? null,
-      doubles_delta: d?.lastDelta ?? null,
-      doubles_wins: d?.wins ?? 0,
-      doubles_losses: d?.losses ?? 0,
-      singles_rating: s?.rating ?? null,
-      singles_delta: s?.lastDelta ?? null,
-      singles_wins: s?.wins ?? 0,
-      singles_losses: s?.losses ?? 0,
-      games_played: 0,
-      wins: 0,
-      losses: 0,
-      win_pct: 0,
-      points_for: 0,
-      points_against: 0,
-      point_diff: 0,
-      streak: 0
-    });
-  }
-  for (const m of completed) {
-    for (const part of m.participants) {
-      const s = statsMap.get(part.player_id);
-      if (!s) continue;
-      const won = m.winner_team === part.team;
-      const pf = part.team === "A" ? m.team_a_score : m.team_b_score;
-      const pa = part.team === "A" ? m.team_b_score : m.team_a_score;
-      s.games_played += 1;
-      if (won) {
-        s.wins += 1;
-        s.streak = s.streak >= 0 ? s.streak + 1 : 1;
-      } else {
-        s.losses += 1;
-        s.streak = s.streak <= 0 ? s.streak - 1 : -1;
-      }
-      s.points_for += pf;
-      s.points_against += pa;
-      s.point_diff = s.points_for - s.points_against;
-      s.win_pct = s.games_played > 0 ? Math.round(s.wins / s.games_played * 1e3) / 10 : 0;
-    }
-  }
-  return Array.from(statsMap.values()).sort((a, b) => {
-    if (b.wins !== a.wins) return b.wins - a.wins;
-    if (b.win_pct !== a.win_pct) return b.win_pct - a.win_pct;
-    if (b.point_diff !== a.point_diff) return b.point_diff - a.point_diff;
-    return b.points_for - a.points_for;
-  });
-}
-function computePlayerDetailStats(playerId, players, matches) {
-  const playerMap = new Map(players.map((p) => [p.id, p]));
-  const standings = computeStandings(players, matches);
-  const base = standings.find((s) => s.player_id === playerId);
-  if (!base) return null;
-  const teammateMap = /* @__PURE__ */ new Map();
-  const opponentMap = /* @__PURE__ */ new Map();
-  const playerMatches = matches.filter((m) => m.participants.some((p) => p.player_id === playerId)).sort((a, b) => {
-    const tA = new Date(a.completed_at ?? a.started_at).getTime();
-    const tB = new Date(b.completed_at ?? b.started_at).getTime();
-    return tB - tA;
-  });
-  for (const m of playerMatches) {
-    if (m.status !== "completed" || !m.winner_team) continue;
-    const myPart = m.participants.find((p) => p.player_id === playerId);
-    if (!myPart) continue;
-    const won = m.winner_team === myPart.team;
-    const pf = myPart.team === "A" ? m.team_a_score : m.team_b_score;
-    const pa = myPart.team === "A" ? m.team_b_score : m.team_a_score;
-    const diff = pf - pa;
-    for (const other of m.participants) {
-      if (other.player_id === playerId) continue;
-      const otherPlayer = playerMap.get(other.player_id);
-      if (!otherPlayer) continue;
-      const targetMap = other.team === myPart.team ? teammateMap : opponentMap;
-      const rec = targetMap.get(other.player_id) ?? {
-        other_player_id: other.player_id,
-        other_name: otherPlayer.name,
-        other_color: otherPlayer.avatar_color,
-        games: 0,
-        wins: 0,
-        losses: 0,
-        win_pct: 0,
-        point_diff: 0
-      };
-      rec.games += 1;
-      if (won) rec.wins += 1;
-      else rec.losses += 1;
-      rec.point_diff += diff;
-      rec.win_pct = Math.round(rec.wins / rec.games * 1e3) / 10;
-      targetMap.set(other.player_id, rec);
-    }
-  }
-  const sortPairs = (a, b) => b.games !== a.games ? b.games - a.games : b.win_pct - a.win_pct;
-  return {
-    ...base,
-    teammates: Array.from(teammateMap.values()).sort(sortPairs),
-    opponents: Array.from(opponentMap.values()).sort(sortPairs),
-    recent_matches: playerMatches.slice(0, 15)
   };
 }
 
@@ -1681,11 +1761,14 @@ function hydrateSessions(sessionRows, sessionPlayers, matches) {
 function hydrateMatches(matchRows, participants, rallies, playerId) {
   const partsByMatch = groupByKey(participants, (p) => p.match_id);
   const ralliesByMatch = groupByKey(rallies, (r) => r.match_id);
-  const hydrated = matchRows.map((m) => ({
-    ...m,
-    participants: partsByMatch.get(m.id) ?? [],
-    rallies: ralliesByMatch.get(m.id) ?? []
-  }));
+  const hydrated = matchRows.map((m) => {
+    const rawRallies = ralliesByMatch.get(m.id) ?? [];
+    return {
+      ...m,
+      participants: partsByMatch.get(m.id) ?? [],
+      rallies: reconcileMatchRallies({ rallies: rawRallies, live_state: m.live_state })
+    };
+  });
   if (!playerId) return hydrated;
   return hydrated.filter((m) => m.participants.some((p) => p.player_id === playerId));
 }

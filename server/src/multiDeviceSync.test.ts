@@ -216,5 +216,16 @@ describe('multi-device live sync & optimistic version guard', () => {
     expect(fetched.body.rallies).toHaveLength(7);
     expect(fetched.body.team_a_score).toBe(4);
     expect(fetched.body.team_b_score).toBe(3);
+
+    // Null expected_version should be ignored rather than throwing 409
+    const nullVerRes = await apiJson<Match>(`/api/matches/${match.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        duration_seconds: 120,
+        expected_version: null,
+      }),
+    });
+    expect(nullVerRes.status).toBe(200);
+    expect(nullVerRes.body.duration_seconds).toBe(120);
   });
 });

@@ -21,6 +21,7 @@ function ComparisonRow({
   rightPct,
   leftMetric,
   rightMetric,
+  barMode = 'none',
 }: {
   label: string;
   subLabel?: string;
@@ -30,10 +31,18 @@ function ComparisonRow({
   rightPct?: number;
   leftMetric?: number | null;
   rightMetric?: number | null;
+  barMode?: 'share' | 'pills' | 'none';
 }) {
-  const showBar = leftPct !== undefined && rightPct !== undefined && leftPct + rightPct > 0;
-  const total = showBar ? leftPct + rightPct : 1;
-  const leftWidth = showBar ? Math.round((leftPct / total) * 100) : 50;
+  const showShareBar =
+    barMode === 'share' &&
+    leftPct !== undefined &&
+    rightPct !== undefined &&
+    leftPct + rightPct > 0;
+  const showPillsBar =
+    barMode === 'pills' &&
+    leftPct !== undefined &&
+    rightPct !== undefined;
+  const total = showShareBar ? leftPct + rightPct : 1;
 
   const cmpLeft = leftMetric !== undefined ? leftMetric : leftPct;
   const cmpRight = rightMetric !== undefined ? rightMetric : rightPct;
@@ -43,8 +52,8 @@ function ComparisonRow({
     cmpRight !== null &&
     cmpRight !== undefined &&
     cmpLeft !== cmpRight;
-  const leftOpacity = hasWinner && cmpLeft < cmpRight ? 0.5 : 1;
-  const rightOpacity = hasWinner && cmpRight < cmpLeft ? 0.5 : 1;
+  const leftOpacity = hasWinner && cmpLeft < cmpRight ? 0.62 : 1;
+  const rightOpacity = hasWinner && cmpRight < cmpLeft ? 0.62 : 1;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -86,33 +95,118 @@ function ComparisonRow({
           {rightValue}
         </span>
       </div>
-      {showBar && (
+      {showShareBar && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(20, 1fr)', gap: 2 }}>
+          {Array.from({ length: 20 }, (_, col) => {
+            const leftPills = (leftPct! / total) * 20;
+            const fullLeft = Math.floor(leftPills);
+            const frac = leftPills - fullLeft;
+            if (col < fullLeft) {
+              return (
+                <div
+                  key={col}
+                  style={{ height: 5, borderRadius: 999, background: 'var(--team-a)' }}
+                />
+              );
+            }
+            if (col === fullLeft && frac > 0.02) {
+              return (
+                <div
+                  key={col}
+                  style={{
+                    height: 5,
+                    borderRadius: 999,
+                    overflow: 'hidden',
+                    display: 'flex',
+                  }}
+                >
+                  <div style={{ width: `${frac * 100}%`, height: '100%', background: 'var(--team-a)' }} />
+                  <div style={{ flex: 1, height: '100%', background: 'var(--team-b)' }} />
+                </div>
+              );
+            }
+            return (
+              <div
+                key={col}
+                style={{ height: 5, borderRadius: 999, background: 'var(--team-b)' }}
+              />
+            );
+          })}
+        </div>
+      )}
+      {showPillsBar && (
         <div
           style={{
-            height: 5,
-            borderRadius: 'var(--radius-pill)',
-            background: 'rgba(249, 115, 22, 0.25)',
-            overflow: 'hidden',
-            display: 'flex',
+            display: 'grid',
+            gridTemplateColumns: '1fr 1px 1fr',
+            alignItems: 'center',
+            gap: 5,
           }}
         >
-          <div
-            style={{
-              width: `${leftWidth}%`,
-              background: 'var(--team-a)',
-              opacity: leftOpacity,
-              height: '100%',
-              transition: 'width 0.25s ease',
-            }}
-          />
-          <div
-            style={{
-              flex: 1,
-              background: 'var(--team-b)',
-              opacity: rightOpacity,
-              height: '100%',
-            }}
-          />
+          {/* Left side: 10 mini pills filling outward from center (index 9..0 left-to-right) */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(10, 1fr)', gap: 2 }}>
+            {Array.from({ length: 10 }, (_, col) => {
+              const stepIdx = 9 - col;
+              const fill = Math.max(0, Math.min(1, ((leftPct ?? 0) - stepIdx * 10) / 10));
+              return (
+                <div
+                  key={col}
+                  style={{
+                    height: 5,
+                    borderRadius: 999,
+                    background: 'rgba(148, 163, 184, 0.18)',
+                    overflow: 'hidden',
+                    display: 'flex',
+                    justifyContent: 'flex-end',
+                  }}
+                >
+                  {fill > 0 && (
+                    <div
+                      style={{
+                        width: `${fill * 100}%`,
+                        height: '100%',
+                        background: 'var(--team-a)',
+                        borderRadius: 999,
+                      }}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div style={{ width: 1, height: 8, background: 'rgba(148, 163, 184, 0.35)' }} />
+
+          {/* Right side: 10 mini pills filling outward from center (index 0..9 left-to-right) */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(10, 1fr)', gap: 2 }}>
+            {Array.from({ length: 10 }, (_, stepIdx) => {
+              const fill = Math.max(0, Math.min(1, ((rightPct ?? 0) - stepIdx * 10) / 10));
+              return (
+                <div
+                  key={stepIdx}
+                  style={{
+                    height: 5,
+                    borderRadius: 999,
+                    background: 'rgba(148, 163, 184, 0.18)',
+                    overflow: 'hidden',
+                    display: 'flex',
+                    justifyContent: 'flex-start',
+                  }}
+                >
+                  {fill > 0 && (
+                    <div
+                      style={{
+                        width: `${fill * 100}%`,
+                        height: '100%',
+                        background: 'var(--team-b)',
+                        borderRadius: 999,
+                      }}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>
@@ -192,7 +286,39 @@ export function MatchAnalyticsPanel({ match, lang, compact = false }: MatchAnaly
           rightValue={`${a.teamB.ralliesWon} (${a.teamB.rallyWinPct}%)`}
           leftPct={a.teamA.ralliesWon}
           rightPct={a.teamB.ralliesWon}
+          barMode="share"
         />
+
+        {(() => {
+          const winnerRateA =
+            a.teamA.ralliesWon > 0
+              ? Math.round((a.teamA.directFinishCount / a.teamA.ralliesWon) * 100)
+              : null;
+          const winnerRateB =
+            a.teamB.ralliesWon > 0
+              ? Math.round((a.teamB.directFinishCount / a.teamB.ralliesWon) * 100)
+              : null;
+          return (
+            <ComparisonRow
+              label={isJa ? 'ウィナー率' : 'Winner Rate'}
+              leftValue={
+                winnerRateA !== null
+                  ? `${winnerRateA}% (${a.teamA.directFinishCount}/${a.teamA.ralliesWon})`
+                  : '—'
+              }
+              rightValue={
+                winnerRateB !== null
+                  ? `${winnerRateB}% (${a.teamB.directFinishCount}/${a.teamB.ralliesWon})`
+                  : '—'
+              }
+              leftPct={winnerRateA ?? 0}
+              rightPct={winnerRateB ?? 0}
+              leftMetric={winnerRateA}
+              rightMetric={winnerRateB}
+              barMode="pills"
+            />
+          );
+        })()}
 
         <ComparisonRow
           label={isJa ? 'サーブ得点率' : 'Serve Win %'}
@@ -210,42 +336,32 @@ export function MatchAnalyticsPanel({ match, lang, compact = false }: MatchAnaly
           rightPct={a.teamB.serveWinPct ?? 0}
           leftMetric={a.teamA.serveWinPct}
           rightMetric={a.teamB.serveWinPct}
+          barMode="pills"
         />
 
         <ComparisonRow
-          label={
-            match.scoring_mode === 'side_out'
-              ? isJa
-                ? 'レシーブ勝率 / サイドアウト'
-                : 'Break % / Side-Outs'
-              : isJa
-                ? 'レシーブ勝率'
-                : 'Receive Win %'
-          }
+          label={isJa ? 'ブレイク率' : 'Break %'}
           leftValue={
             a.teamA.receiveWinPct !== null
-              ? match.scoring_mode === 'side_out'
-                ? `${fmtPct(a.teamA.receiveWinPct)} (${a.teamA.sideOuts})`
-                : `${fmtPct(a.teamA.receiveWinPct)}`
+              ? `${fmtPct(a.teamA.receiveWinPct)} (${a.teamA.receiveWins}/${a.teamA.receiveRallies})`
               : '—'
           }
           rightValue={
             a.teamB.receiveWinPct !== null
-              ? match.scoring_mode === 'side_out'
-                ? `${fmtPct(a.teamB.receiveWinPct)} (${a.teamB.sideOuts})`
-                : `${fmtPct(a.teamB.receiveWinPct)}`
+              ? `${fmtPct(a.teamB.receiveWinPct)} (${a.teamB.receiveWins}/${a.teamB.receiveRallies})`
               : '—'
           }
           leftPct={a.teamA.receiveWinPct ?? 0}
           rightPct={a.teamB.receiveWinPct ?? 0}
           leftMetric={a.teamA.receiveWinPct}
           rightMetric={a.teamB.receiveWinPct}
+          barMode="pills"
         />
 
         <ComparisonRow
           label={isJa ? '平均得点 / サーブ権' : 'Pts / Possession'}
-          leftValue={a.teamA.ptsPerPossession !== null ? `${a.teamA.ptsPerPossession}` : '—'}
-          rightValue={a.teamB.ptsPerPossession !== null ? `${a.teamB.ptsPerPossession}` : '—'}
+          leftValue={a.teamA.ptsPerPossession !== null ? a.teamA.ptsPerPossession.toFixed(2) : '—'}
+          rightValue={a.teamB.ptsPerPossession !== null ? a.teamB.ptsPerPossession.toFixed(2) : '—'}
           leftMetric={a.teamA.ptsPerPossession}
           rightMetric={a.teamB.ptsPerPossession}
         />
@@ -336,8 +452,8 @@ export function MatchAnalyticsPanel({ match, lang, compact = false }: MatchAnaly
         {a.preSwitch && a.postSwitch && (
           <span className="tag">
             {isJa
-              ? `折り返し(${a.switchTarget})前 ${a.preSwitch.pointsA}-${a.preSwitch.pointsB} / 後 ${a.postSwitch.pointsA}-${a.postSwitch.pointsB}`
-              : `Pre-@${a.switchTarget}: ${a.preSwitch.pointsA}-${a.preSwitch.pointsB} · Post: ${a.postSwitch.pointsA}-${a.postSwitch.pointsB}`}
+              ? `交代(${a.switchTarget}) ${a.preSwitch.pointsA}-${a.preSwitch.pointsB} → ${a.postSwitch.pointsA}-${a.postSwitch.pointsB}`
+              : `Switch @${a.switchTarget}: ${a.preSwitch.pointsA}-${a.preSwitch.pointsB} → ${a.postSwitch.pointsA}-${a.postSwitch.pointsB}`}
           </span>
         )}
       </div>
@@ -347,11 +463,14 @@ export function MatchAnalyticsPanel({ match, lang, compact = false }: MatchAnaly
           <span style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--ink-muted)' }}>
             {isJa ? '決着内訳:' : 'Rally Endings:'}
           </span>
-          {RALLY_OUTCOME_TAGS.filter((t) => (tagCounts.get(t.id) ?? 0) > 0).map((t) => (
-            <span key={t.id} className="tag tag-lime">
-              {isJa ? t.ja : t.en} · {tagCounts.get(t.id)}
-            </span>
-          ))}
+          {RALLY_OUTCOME_TAGS.filter((t) => (tagCounts.get(t.id) ?? 0) > 0).map((t) => {
+            const isPositive = t.id === 'ace' || t.id === 'winner';
+            return (
+              <span key={t.id} className={`tag ${isPositive ? 'tag-live' : 'tag-peach'}`}>
+                {isJa ? t.ja : t.en} · {tagCounts.get(t.id)}
+              </span>
+            );
+          })}
         </div>
       )}
     </div>
